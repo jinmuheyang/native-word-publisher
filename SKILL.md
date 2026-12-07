@@ -90,7 +90,7 @@ Complete every item before reporting done:
    ```
    Confirms valid ZIP/XML, zero `@@CALLOUT`/`@@NWP_` sentinels, zero `w:updateFields`/`w:dirty` field prompts, zero dangling relationships, exact dual-track SVG count, and embedded fonts.
 2. **Every-page visual audit**: inspect every rendered PNG listed by `verify` via `read_file` for orphan headings, clipped/overflowing tables or figures, awkward breaks, or font fallbacks. If any defect appears, fix via `nwp patch` (or source/override edit), re-export, re-verify, then remove `/tmp/nwp_preview`.
-3. **Preserve Word staging directory**: keep the active `_word_stage/` folder (`nwp doctor` prints its path) intact so macOS Microsoft Word stays zero-popup.
+3. **Preserve Word staging folder**: keep `<skill_dir>/_word_stage/` intact across runs so macOS Microsoft Word's one-time folder-level grant stays zero-popup (gitignored and removed cleanly if the skill is uninstalled).
 
 ## References (Load On Demand)
 

@@ -19,7 +19,7 @@ on run argv
     end if
     set AppleScript's text item delimiters to ""
 
-    set inputFile to POSIX file inputPosix
+    set inputFile to (POSIX file inputPosix) as alias
 
     tell application "Microsoft Word"
         set prevAlerts to alerts all
@@ -90,12 +90,12 @@ on run argv
         delay 0.3
 
         if pdfPosix is not "" then
-            save as doc file name pdfPosix file format format PDF
+            save as doc file name pdfPosix file format format PDF without add to recent files
             delay 0.2
         end if
 
         if embeddedPosix is not "" then
-            save as doc file name embeddedPosix file format format document default embed truetype fonts true
+            save as doc file name embeddedPosix file format format document default embed truetype fonts true without add to recent files
             delay 0.3
         end if
 

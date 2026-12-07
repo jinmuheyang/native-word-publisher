@@ -3,11 +3,14 @@
 
 Staging priority to avoid repeated macOS Word sandbox Grant-Access dialogs:
   1. Explicit `--stage-dir` or `$NWP_STAGE_DIR` environment variable.
-  2. Word's native Group Container (`~/Library/Group Containers/UBF8T346G9.Office/TemporaryItems/`)
-     when writable by the calling process (true zero-prompt on macOS).
-  3. Clean OS cache directory (`~/Library/Caches/native-word-publisher/_word_stage/` on macOS),
-     overwriting 3 fixed filenames (`stage_in.docx`, `stage_out.pdf`, `stage_emb.docx`) in-place
-     so a one-time macOS Word folder grant persists permanently across projects.
+  2. Self-contained skill staging directory (`<skill_dir>/_word_stage/`, gitignored) —
+     keeps zero external clutter so uninstalling the skill removes all staging state cleanly.
+  3. Word's native Group Container (`~/Library/Group Containers/UBF8T346G9.Office/TemporaryItems/`)
+     when writable by the calling process.
+  4. User-home fallback (`~/.native-word-publisher/_word_stage/`) only when `<skill_dir>` is read-only.
+
+All staging modes overwrite 3 fixed filenames (`stage_in.docx`, `stage_out.pdf`, `stage_emb.docx`)
+in-place so a one-time folder-level Grant Access bookmark in Microsoft Word persists permanently.
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ import zipfile
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from nwp_paths import IS_MACOS, OFFICE_TMP_ROOT, WORD_APPLESCRIPT, default_cache_stage_dir
+from nwp_paths import IS_MACOS, OFFICE_TMP_ROOT, SKILL_STAGE_DIR, WORD_APPLESCRIPT, default_fallback_stage_dir
 from ooxml_utils import CT_NS, W_NS, get_or_create, parse_xml, qn, remove_children, serialize_xml
 
 
@@ -133,10 +136,12 @@ def _stage_candidates(stage_root: Path | None = None) -> list[tuple[Path, str]]:
     env_stage = os.environ.get("NWP_STAGE_DIR")
     if env_stage:
         return [(Path(env_stage).expanduser(), "env_stage_dir")]
-    cands: list[tuple[Path, str]] = []
+    cands: list[tuple[Path, str]] = [
+        (SKILL_STAGE_DIR, "skill_local_stage"),
+    ]
     if IS_MACOS:
         cands.append((OFFICE_TMP_ROOT / "agy_word_stage", "office_group_container"))
-    cands.append((default_cache_stage_dir(), "cache_persistent_stage"))
+    cands.append((default_fallback_stage_dir(), "home_fallback_stage"))
     return cands
 
 

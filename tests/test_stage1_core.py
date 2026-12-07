@@ -46,6 +46,8 @@ class TestPortabilityHygiene(unittest.TestCase):
         self.assertEqual(info["resources"]["theme_count"], 6)
         self.assertTrue(info["resources"]["semantic_lua"])
         self.assertTrue(info["resources"]["word_applescript"])
+        self.assertEqual(info["word_stage"]["mode"], "skill_local_stage")
+        self.assertEqual(Path(info["word_stage"]["dir"]).resolve(), (REPO_ROOT / "_word_stage").resolve())
 
         res_th = subprocess.run([str(NWP_BIN), "themes", "--json"], capture_output=True, text=True, check=True)
         themes = json.loads(res_th.stdout)

@@ -11,10 +11,11 @@ Run diagnostics first to inspect Python, packages, Quarto/Pandoc, LibreOffice, P
 - **AppleEvents blocked inside sandbox**: keep `build`, `fill`, `verify` sandboxed, and retry only `nwp export` with `BypassSandbox: true`.
 - **Word pops a "Grant File Access" dialog**: `word_export.py` resolves staging directories in order:
   1. `--stage-dir <dir>` or `$NWP_STAGE_DIR`
-  2. `~/Library/Group Containers/UBF8T346G9.Office/TemporaryItems/agy_word_stage` (if writable)
-  3. `~/Library/Caches/native-word-publisher/_word_stage` (persistent OS cache)
+  2. `<skill_dir>/_word_stage` (default, gitignored, removed cleanly when uninstalling the skill)
+  3. `~/Library/Group Containers/UBF8T346G9.Office/TemporaryItems/agy_word_stage` (if writable)
+  4. `~/.native-word-publisher/_word_stage` (fallback only when `<skill_dir>` is read-only)
 
-  Keep the active `_word_stage/` folder and its 3 fixed filenames (`stage_in.docx`, `stage_out.pdf`, `stage_emb.docx`) intact. Grant Word folder access once on first export; subsequent runs remain zero-popup.
+  On a fresh macOS install, Microsoft Word may prompt **once** for `<skill_dir>/_word_stage/` on the first export and **once** for `stage_out.pdf` on the first overwrite. After both are granted, all subsequent exports (PDF + `--embed-fonts`, across any workspace) run silently in ~2 seconds with zero popups. Keep `<skill_dir>/_word_stage/` intact across runs.
 - **No Microsoft Word installed (Linux / Windows / headless macOS)**: pass `--pdf-engine libreoffice` (or rely on `--pdf-engine auto`, which selects LibreOffice automatically) and omit `--embed-fonts`.
 
 ## Fonts & Embedding

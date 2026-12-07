@@ -20,6 +20,7 @@ REFERENCES_DIR = SKILL_DIR / "references"
 
 WORD_APPLESCRIPT = SCRIPTS_DIR / "export_word_silent.applescript"
 SEMANTIC_LUA_FILTER = FILTERS_DIR / "semantic_docx.lua"
+SKILL_STAGE_DIR = SKILL_DIR / "_word_stage"
 
 IS_MACOS = sys.platform == "darwin"
 IS_WINDOWS = sys.platform == "win32"
@@ -28,15 +29,12 @@ IS_LINUX = sys.platform.startswith("linux")
 OFFICE_TMP_ROOT = Path.home() / "Library/Group Containers/UBF8T346G9.Office/TemporaryItems"
 
 
-def default_cache_stage_dir() -> Path:
-    """Return a clean, user-scoped persistent staging directory for the active OS."""
-    if IS_MACOS:
-        return Path.home() / "Library/Caches/native-word-publisher/_word_stage"
+def default_fallback_stage_dir() -> Path:
+    """Fallback persistent staging directory used only when SKILL_DIR is read-only."""
     if IS_WINDOWS:
         base = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData/Local")))
         return base / "native-word-publisher" / "_word_stage"
-    xdg = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
-    return xdg / "native-word-publisher" / "_word_stage"
+    return Path.home() / ".native-word-publisher" / "_word_stage"
 
 
 def get_font_dirs() -> list[Path]:
