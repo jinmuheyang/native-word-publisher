@@ -161,9 +161,10 @@ def _build_synthetic_blank_form(out_docx: Path) -> None:
     tbl.cell(2, 0).text = "学位类型"
     m2 = tbl.cell(2, 1).merge(tbl.cell(2, 3))
     m2.text = "☐ 专业学位    ☐ 学术学位"
-    # Row 3: [merged 4 cols narrative box]
+    # Row 3: [merged 4 cols narrative box with bold prompt label]
     m3 = tbl.cell(3, 0).merge(tbl.cell(3, 3))
-    m3.text = "指导教师意见："
+    m3.paragraphs[0].clear()
+    m3.paragraphs[0].add_run("指导教师意见：").bold = True
     m3.add_paragraph("")
 
     doc.add_paragraph("填表日期：________")
@@ -317,6 +318,9 @@ class TestStage3Templates(unittest.TestCase):
             self.assertIn("指导教师意见：", tbl.cell(3, 0).text)
             self.assertIn("同意开题。", tbl.cell(3, 0).text)
             self.assertIn("建议补充消融实验分析。", tbl.cell(3, 0).text)
+            # Label stays bold while appended narrative paragraphs explicitly disable bold (<w:b w:val="0"/>)
+            self.assertTrue(tbl.cell(3, 0).paragraphs[0].runs[0].bold)
+            self.assertIs(tbl.cell(3, 0).paragraphs[1].runs[0].bold, False)
             self.assertIn("2026 年 12 月 7 日", "\n".join(p.text for p in filled.paragraphs))
 
             # Merged cell spans preserved intact
@@ -398,6 +402,233 @@ class TestStage3Templates(unittest.TestCase):
                 text=True,
             )
             self.assertTrue(verify_docx(rebuilt)["ok"])
+
+    def test_frontmatter_header_logo_and_template_overrides(self) -> None:
+        from io import BytesIO
+        import xml.etree.ElementTree as ET
+        from PIL import Image
+        from ooxml_utils import R_NS, REL_NS
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            base_dotx = tdir / "base.dotx"
+            _build_synthetic_thesis_dotx(base_dotx)
+
+            # Attach a front-matter-only header1.xml with a nested media logo image
+            logo_buf = BytesIO()
+            Image.new("RGB", (60, 20), color=(27, 54, 93)).save(logo_buf, format="PNG")
+            logo_bytes = logo_buf.getvalue()
+
+            hdr_xml = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                '<w:p><w:r><w:t>封面校徽页眉</w:t></w:r></w:p>'
+                "</w:hdr>"
+            ).encode("utf-8")
+            hdr_rels = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rIdLogo1" '
+                'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
+                'Target="media/fm_logo.png"/>'
+                '<Relationship Id="rIdDocBm" '
+                'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+                'Target="document.xml#Cover"/>'
+                '<Relationship Id="rIdSelfBm" '
+                'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+                'Target="header_cov.xml#HdrTop"/>'
+                "</Relationships>"
+            ).encode("utf-8")
+
+            logo_dotx = tdir / "with_logo.dotx"
+            with zipfile.ZipFile(base_dotx, "r") as zin, zipfile.ZipFile(logo_dotx, "w", zipfile.ZIP_DEFLATED) as zout:
+                for item in zin.infolist():
+                    data = zin.read(item.filename)
+                    if item.filename == "word/document.xml":
+                        d_root, d_ns = parse_xml(data)
+                        cov_sect = d_root.find(".//w:p/w:pPr/w:sectPr", NS)
+                        self.assertIsNotNone(cov_sect)
+                        cov_sect.insert(0, make_el("w:headerReference", {"w:type": "default", "r:id": "rIdCovHdr"}))
+                        sort_children(cov_sect, SECTPR_ORDER)
+                        data = serialize_xml(d_root, d_ns)
+                    elif item.filename == "word/_rels/document.xml.rels":
+                        r_root, r_ns = parse_xml(data)
+                        rel = ET.Element(f"{{{REL_NS}}}Relationship")
+                        rel.set("Id", "rIdCovHdr")
+                        rel.set("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header")
+                        rel.set("Target", "header_cov.xml")
+                        r_root.append(rel)
+                        data = serialize_xml(r_root, r_ns)
+                    elif item.filename == "[Content_Types].xml":
+                        ct_root, ct_ns = parse_xml(data)
+                        ov = ET.Element(f"{{{CT_NS}}}Override")
+                        ov.set("PartName", "/word/header_cov.xml")
+                        ov.set("ContentType", "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml")
+                        ct_root.append(ov)
+                        df = ET.Element(f"{{{CT_NS}}}Default")
+                        df.set("Extension", "png")
+                        df.set("ContentType", "image/png")
+                        ct_root.append(df)
+                        data = serialize_xml(ct_root, ct_ns)
+                    zout.writestr(item, data)
+                zout.writestr("word/header_cov.xml", hdr_xml)
+                zout.writestr("word/_rels/header_cov.xml.rels", hdr_rels)
+                zout.writestr("word/media/fm_logo.png", logo_bytes)
+
+            md = tdir / "body.md"
+            md.write_text("# 绪论\n\n正文内容用于验证嵌套校徽与模板局部覆写。\n", encoding="utf-8")
+            out_docx = tdir / "out_logo.docx"
+            subprocess.run(
+                [
+                    str(NWP_BIN),
+                    "build",
+                    str(md),
+                    "--compiler",
+                    "pandoc",
+                    "--from-template",
+                    str(logo_dotx),
+                    "--keep-frontmatter",
+                    "--set",
+                    "body.first_line_indent=0.74cm",
+                    "--set",
+                    "headings.color=#1E3A5F",
+                    "--out",
+                    str(out_docx),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            rep = verify_docx(out_docx)
+            self.assertTrue(rep["ok"], rep)
+            with zipfile.ZipFile(out_docx, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("word/media/fm_logo.png", names)
+                styles_xml = zf.read("word/styles.xml").decode("utf-8")
+                # Physical first_line_indent emits w:firstLine without conflicting w:firstLineChars="0"
+                self.assertIn('w:firstLine="420"', styles_xml)
+                self.assertNotIn('w:firstLine="420" w:firstLineChars="0"', styles_xml)
+                self.assertIn('w:color w:val="1E3A5F"', styles_xml)
+
+            # Verify identical header XML with colliding logo payload + occupied _fm2 candidate + transitive chart deps
+            from template_extractor import splice_frontmatter_from_template
+
+            body_collide = tdir / "body_collide.docx"
+            body_logo_buf = BytesIO()
+            Image.new("RGB", (60, 20), color=(200, 30, 30)).save(body_logo_buf, format="PNG")
+            body_logo_bytes = body_logo_buf.getvalue()
+            other_logo_buf = BytesIO()
+            Image.new("RGB", (20, 20), color=(10, 180, 10)).save(other_logo_buf, format="PNG")
+            other_logo_bytes = other_logo_buf.getvalue()
+
+            with zipfile.ZipFile(out_docx, "r") as zin, zipfile.ZipFile(body_collide, "w", zipfile.ZIP_DEFLATED) as zout:
+                for item in zin.infolist():
+                    if item.filename == "word/media/fm_logo.png":
+                        zout.writestr(item, body_logo_bytes)
+                    else:
+                        zout.writestr(item, zin.read(item.filename))
+                # Pre-occupy potential _fm1.._fm4 collision names with unrelated bytes
+                for k in range(1, 5):
+                    zout.writestr(f"word/media/fm_logo_fm{k}.png", other_logo_bytes)
+
+            spliced_out = tdir / "spliced_collision_safe.docx"
+            splice_frontmatter_from_template(logo_dotx, body_collide, spliced_out)
+            self.assertTrue(verify_docx(spliced_out)["ok"])
+            with zipfile.ZipFile(spliced_out, "r") as zf:
+                # Original body logo preserved AND template's distinct logo copied under a fresh collision-free name
+                self.assertEqual(zf.read("word/media/fm_logo.png"), body_logo_bytes)
+                fm_logo_copies = [
+                    n for n in zf.namelist() if n.startswith("word/media/fm_logo_fm") and zf.read(n) == logo_bytes
+                ]
+                self.assertEqual(len(fm_logo_copies), 1, zf.namelist())
+                # Header bookmark link to document.xml#Cover must NEVER copy discarded template document.xml
+                self.assertFalse(any(n.startswith("word/document_fm") for n in zf.namelist()), zf.namelist())
+                for m in zf.namelist():
+                    if m.endswith(".xml"):
+                        self.assertNotIn("示例绪论", zf.read(m).decode("utf-8", errors="ignore"))
+                # Renamed front-matter header's self-link must target its own renamed filename, not original header_cov.xml
+                renamed_hdr_rels = sorted(
+                    n for n in zf.namelist() if n.startswith("word/_rels/header_cov_fm") and n.endswith(".rels")
+                )
+                self.assertGreaterEqual(len(renamed_hdr_rels), 1, zf.namelist())
+                latest_hdr_rels = renamed_hdr_rels[-1]
+                renamed_hdr_name = latest_hdr_rels.split("/")[-1].removesuffix(".rels")
+                self.assertIn(f'Target="{renamed_hdr_name}#HdrTop"', zf.read(latest_hdr_rels).decode("utf-8"))
+
+            # Template whose body style is Normal (even with a distinct stale 22pt/left-indented BodyText)
+            # must apply ONLY the requested indent delta on top of Normal without leaking stale BodyText formatting.
+            from docx import Document
+
+            normal_raw = tdir / "normal_raw.docx"
+            ndoc = Document()
+            ndoc.add_paragraph("这是一段仅使用默认 Normal 样式的较长示例正文段落用于测试缩进覆写。")
+            ndoc.save(normal_raw)
+            normal_tpl = tdir / "normal_only.docx"
+            with zipfile.ZipFile(normal_raw, "r") as zin, zipfile.ZipFile(normal_tpl, "w") as zout:
+                for item in zin.infolist():
+                    data = zin.read(item.filename)
+                    if item.filename == "word/styles.xml":
+                        sr, sns = parse_xml(data)
+                        bt = sr.find("./w:style[@w:styleId='BodyText']", NS)
+                        if bt is not None:
+                            sr.remove(bt)
+                        stale_bt = make_el("w:style", {"w:type": "paragraph", "w:styleId": "BodyText"})
+                        stale_bt.append(make_el("w:name", {"w:val": "Body Text"}))
+                        sppr = make_el("w:pPr")
+                        sppr.append(make_el("w:ind", {"w:left": "720"}))
+                        stale_bt.append(sppr)
+                        srpr = make_el("w:rPr")
+                        srpr.append(make_el("w:sz", {"w:val": "44"}))
+                        stale_bt.append(srpr)
+                        sr.append(stale_bt)
+                        # Pre-occupy `NwpBodyIndented` in template so allocator must pick a fresh styleId
+                        pre_nwp = make_el("w:style", {"w:type": "paragraph", "w:styleId": "NwpBodyIndented"})
+                        pre_nwp.append(make_el("w:name", {"w:val": "NwpBodyIndented"}))
+                        pre_rpr = make_el("w:rPr")
+                        pre_rpr.append(make_el("w:b"))
+                        pre_nwp.append(pre_rpr)
+                        sr.append(pre_nwp)
+                        data = serialize_xml(sr, sns)
+                    zout.writestr(item, data)
+
+            normal_out = tdir / "normal_indented.docx"
+            subprocess.run(
+                [
+                    str(NWP_BIN),
+                    "build",
+                    str(md),
+                    "--compiler",
+                    "pandoc",
+                    "--from-template",
+                    str(normal_tpl),
+                    "--set",
+                    "body.first_line_indent=0.74cm",
+                    "--out",
+                    str(normal_out),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertTrue(verify_docx(normal_out)["ok"])
+            with zipfile.ZipFile(normal_out, "r") as zf:
+                s_root, _ = parse_xml(zf.read("word/styles.xml"))
+                d_xml = zf.read("word/document.xml").decode("utf-8")
+                # Allocator picked NwpBodyIndented2 without overwriting pre-existing NwpBodyIndented or BodyText!
+                nwp_bt = s_root.find("./w:style[@w:styleId='NwpBodyIndented2']", NS)
+                self.assertIsNotNone(nwp_bt)
+                nwp_xml = ET.tostring(nwp_bt, encoding="unicode")
+                self.assertIn('firstLine="420"', nwp_xml)
+                self.assertNotIn('left="720"', nwp_xml)
+                self.assertNotIn('val="44"', nwp_xml)
+                self.assertIn('w:val="NwpBodyIndented2"', d_xml)
+                orig_bt = s_root.find("./w:style[@w:styleId='BodyText']", NS)
+                if orig_bt is not None:
+                    orig_bt_xml = ET.tostring(orig_bt, encoding="unicode")
+                    self.assertIn('left="720"', orig_bt_xml)
+                    self.assertIn('val="44"', orig_bt_xml)
 
 
 if __name__ == "__main__":

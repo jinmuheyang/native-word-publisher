@@ -103,54 +103,144 @@ def _resolve_target_elements(body: ET.Element, target: dict[str, Any]) -> list[E
     raise ValueError(f"Unsupported target selector: {target}")
 
 
-def _replace_text_in_para(p: ET.Element, find: str, replace: str, *, use_regex: bool = False) -> int:
-    """Replace text inside a paragraph even across split runs, preserving first matched run's formatting."""
-    runs = p.findall("w:r", NS)
-    if not runs:
-        return 0
+INLINE_RUN_CONTAINERS = {
+    qn("w:hyperlink"),
+    qn("w:ins"),
+    qn("w:sdtContent"),
+    qn("w:smartTag"),
+    qn("w:fldSimple"),
+}
 
-    # Collect (run, t_el, start, end)
-    segments: list[tuple[ET.Element, ET.Element, int, int]] = []
+
+def _collect_para_segments(
+    container: ET.Element,
+) -> tuple[str, list[tuple[int, ET.Element, ET.Element, int, int]]]:
+    """Walk visible paragraph text in document order with paragraph-level coordinates and protected boundaries.
+
+    Inline containers (w:hyperlink, w:ins, w:sdtContent, etc.) keep their text in paragraph coordinates
+    so regex anchors (`^`, `$`) apply to the whole paragraph, while distinct chunk IDs prevent matches
+    from crossing container or non-text (`w:tab`, `w:br`, `w:drawing`, `w:del`, `m:oMath`) boundaries.
+    """
+    OPAQUE_SENTINEL = "\uFFF0"
     buf: list[str] = []
+    segments: list[tuple[int, ET.Element, ET.Element, int, int]] = []
     pos = 0
-    for r in runs:
-        for t in r.findall("w:t", NS):
-            txt = t.text or ""
-            segments.append((r, t, pos, pos + len(txt)))
-            buf.append(txt)
-            pos += len(txt)
+    chunk_id = 0
 
-    full = "".join(buf)
-    if not full:
+    def _new_chunk() -> None:
+        nonlocal chunk_id
+        chunk_id += 1
+
+    def _emit_opaque() -> None:
+        nonlocal pos
+        _new_chunk()
+        buf.append(OPAQUE_SENTINEL)
+        pos += 1
+        _new_chunk()
+
+    def _walk(node: ET.Element) -> None:
+        nonlocal pos
+        for child in node:
+            if child.tag == qn("w:pPr"):
+                continue
+            if child.tag == qn("w:r"):
+                for r_child in child:
+                    if r_child.tag == qn("w:rPr"):
+                        continue
+                    if r_child.tag == qn("w:t"):
+                        txt = r_child.text or ""
+                        segments.append((chunk_id, child, r_child, pos, pos + len(txt)))
+                        buf.append(txt)
+                        pos += len(txt)
+                    else:
+                        _emit_opaque()
+            elif child.tag == qn("w:sdt"):
+                _new_chunk()
+                sdt_content = child.find("w:sdtContent", NS)
+                if sdt_content is not None:
+                    _walk(sdt_content)
+                _new_chunk()
+            elif child.tag in INLINE_RUN_CONTAINERS:
+                _new_chunk()
+                _walk(child)
+                _new_chunk()
+            else:
+                _emit_opaque()
+
+    _walk(container)
+    return "".join(buf), segments
+
+
+def _replace_text_in_para(p: ET.Element, find: str, replace: str, *, use_regex: bool = False) -> int:
+    """Replace text using paragraph-level coordinates without crossing hyperlink/tab/break boundaries."""
+    para_full, segments = _collect_para_segments(p)
+    if not segments:
         return 0
 
-    if use_regex:
-        new_full, count = re.subn(find, replace, full)
-    else:
-        count = full.count(find)
-        new_full = full.replace(find, replace) if count else full
+    pat = re.compile(find if use_regex else re.escape(find))
+    text_len = len(para_full)
 
-    if count == 0:
-        return 0
+    # Group segments by contiguous chunk_id so Python's native re.finditer evaluates same-start alternatives
+    # (e.g. `ab|a`, `^|a`) accurately inside each chunk while paragraph-edge padding preserves `^` / `$` anchors.
+    chunk_groups: list[list[tuple[int, ET.Element, ET.Element, int, int]]] = []
+    for seg in segments:
+        if chunk_groups and chunk_groups[-1][0][0] == seg[0]:
+            chunk_groups[-1].append(seg)
+        else:
+            chunk_groups.append([seg])
 
-    # Fast path: single-run replacement preserves all neighboring runs untouched
-    if not use_regex:
-        replaced_local = 0
-        for _r, t, _s, _e in segments:
-            if t.text and find in t.text:
-                replaced_local += t.text.count(find)
-                t.text = t.text.replace(find, replace)
-                t.set(qn("xml:space"), "preserve")
-        if replaced_local == count:
-            return count
+    replaced = 0
+    for grp in chunk_groups:
+        c_start = grp[0][3]
+        c_end = grp[-1][4]
+        chunk_text = para_full[c_start:c_end]
+        lead = 1 if c_start > 0 else 0
+        trail = 1 if c_end < text_len else 0
+        padded = ("\uFFF0" if lead else "") + chunk_text + ("\uFFF0" if trail else "")
+        limit = lead + len(chunk_text)
 
-    # Cross-run fallback: put updated full text in first text run, clear remaining text runs
-    first_t = segments[0][1]
-    first_t.text = new_full
-    first_t.set(qn("xml:space"), "preserve")
-    for _r, t, _s, _e in segments[1:]:
-        t.text = ""
-    return count
+        chunk_matches = [m for m in pat.finditer(padded, lead) if m.end() <= limit]
+        if not chunk_matches:
+            continue
+
+        # Apply matches right-to-left so earlier segment offsets remain exact while unrelated runs stay untouched
+        for m in reversed(chunk_matches):
+            m_start = c_start + (m.start() - lead)
+            m_end = c_start + (m.end() - lead)
+            repl_txt = m.expand(replace) if use_regex else replace
+            if m_start == m_end:
+                target_idx = next((i for i, (_, _, _, s, e) in enumerate(grp) if s <= m_start <= e), None)
+                if target_idx is None:
+                    continue
+                t_el = grp[target_idx][2]
+                cur_txt = t_el.text or ""
+                off = m_start - grp[target_idx][3]
+                t_el.text = cur_txt[:off] + repl_txt + cur_txt[off:]
+                t_el.set(qn("xml:space"), "preserve")
+                replaced += 1
+                continue
+
+            overlapping = [i for i, (_, _, _, s, e) in enumerate(grp) if s < m_end and e > m_start]
+            if not overlapping:
+                continue
+            first_i, last_i = overlapping[0], overlapping[-1]
+            _, _, first_t, first_s, _ = grp[first_i]
+            _, _, last_t, last_s, _ = grp[last_i]
+            first_cur = first_t.text or ""
+            last_cur = last_t.text or ""
+
+            if first_i == last_i:
+                first_t.text = first_cur[: m_start - first_s] + repl_txt + first_cur[m_end - first_s :]
+                first_t.set(qn("xml:space"), "preserve")
+            else:
+                first_t.text = first_cur[: m_start - first_s] + repl_txt
+                first_t.set(qn("xml:space"), "preserve")
+                for mid_i in overlapping[1:-1]:
+                    grp[mid_i][2].text = ""
+                last_t.text = last_cur[m_end - last_s :]
+                last_t.set(qn("xml:space"), "preserve")
+            replaced += 1
+    return replaced
 
 
 def _make_pagebreak_para() -> ET.Element:
@@ -204,16 +294,20 @@ def _op_style_paragraph(body: ET.Element, op: dict[str, Any]) -> str:
                 lv, lr = parse_line_spacing(op["line_spacing"])
                 sp.set(qn("w:line"), str(lv))
                 sp.set(qn("w:lineRule"), lr)
-        if "first_line_chars" in op:
-            remove_children(ppr, ["w:ind"])
-            ch = parse_first_line_chars(op["first_line_chars"])
-            if ch > 0:
-                ppr.append(make_el("w:ind", {"w:firstLineChars": str(ch)}))
+        if "first_line_chars" in op or "first_line_indent" in op:
+            ind = get_or_create(ppr, "w:ind")
+            for attr in ("w:firstLine", "w:firstLineChars", "w:hanging", "w:hangingChars"):
+                ind.attrib.pop(qn(attr), None)
+            if "first_line_indent" in op:
+                dxa = parse_length_dxa(op["first_line_indent"])
+                ind.set(qn("w:firstLine"), str(dxa))
+                if dxa == 0:
+                    ind.set(qn("w:firstLineChars"), "0")
             else:
-                ppr.append(make_el("w:ind", {"w:firstLineChars": "0", "w:firstLine": "0"}))
-        if "first_line_indent" in op:
-            remove_children(ppr, ["w:ind"])
-            ppr.append(make_el("w:ind", {"w:firstLine": str(parse_length_dxa(op["first_line_indent"]))}))
+                ch = parse_first_line_chars(op["first_line_chars"])
+                ind.set(qn("w:firstLineChars"), str(ch))
+                if ch == 0:
+                    ind.set(qn("w:firstLine"), "0")
         for flag_key, tag in (
             ("keep_next", "w:keepNext"),
             ("keep_lines", "w:keepLines"),
@@ -307,7 +401,20 @@ def _op_style_table(body: ET.Element, op: dict[str, Any]) -> str:
     rows = tbl.findall("w:tr", NS)
     if not rows:
         return "Table empty"
-    ncols = max(len(r.findall("w:tc", NS)) for r in rows)
+    grid_cols = tbl.findall("./w:tblGrid/w:gridCol", NS)
+
+    def _row_grid_offset(tr: ET.Element, tag: str) -> int:
+        el = tr.find(f"./w:trPr/{tag}", NS)
+        return int(el.get(qn("w:val"))) if (el is not None and el.get(qn("w:val"))) else 0
+
+    def _row_logical_cols(tr: ET.Element) -> int:
+        total = _row_grid_offset(tr, "w:gridBefore") + _row_grid_offset(tr, "w:gridAfter")
+        for tc in tr.findall("w:tc", NS):
+            gs = tc.find("./w:tcPr/w:gridSpan", NS)
+            total += int(gs.get(qn("w:val"))) if (gs is not None and gs.get(qn("w:val"))) else 1
+        return total
+
+    ncols = max([len(grid_cols), *(_row_logical_cols(r) for r in rows)], default=0)
     tblpr = get_or_create(tbl, "w:tblPr", insert_first=True)
 
     # Determine table total width
@@ -343,7 +450,7 @@ def _op_style_table(body: ET.Element, op: dict[str, Any]) -> str:
         tbl.insert(1, tgrid)
         for tr in rows:
             tcs = tr.findall("w:tc", NS)
-            col_cursor = 0
+            col_cursor = _row_grid_offset(tr, "w:gridBefore")
             for tc in tcs:
                 tcpr = get_or_create(tc, "w:tcPr", insert_first=True)
                 gs = tcpr.find("w:gridSpan", NS)
@@ -459,8 +566,16 @@ def _op_delete_paragraph(body: ET.Element, op: dict[str, Any]) -> str:
     return f"Deleted {removed} paragraph(s)"
 
 
-def patch_docx(in_docx: Path, ops: list[dict[str, Any]], out_docx: Path) -> list[str]:
-    """Apply a list of surgical patch operations to in_docx and write out_docx."""
+def patch_docx(
+    in_docx: Path,
+    ops: list[dict[str, Any]],
+    out_docx: Path | None = None,
+    *,
+    dry_run: bool = False,
+) -> list[str]:
+    """Apply a list of surgical patch operations to in_docx and write out_docx (or preview with dry_run=True)."""
+    if not dry_run and out_docx is None:
+        raise ValueError("out_docx is required unless dry_run=True")
     logs: list[str] = []
     hf_ops = [op for op in ops if op.get("op") == "set_header_footer"]
     body_ops = [op for op in ops if op.get("op") != "set_header_footer"]
@@ -520,15 +635,17 @@ def patch_docx(in_docx: Path, ops: list[dict[str, Any]], out_docx: Path) -> list
                 logs.append(f"[set_header_footer] Updated {target_member}")
             updated_parts[target_member] = serialize_xml(hf_root, hf_ns)
 
-        out_docx.parent.mkdir(parents=True, exist_ok=True)
-        tmp_out = out_docx.with_suffix(".patch_tmp.docx")
-        with zipfile.ZipFile(tmp_out, "w", zipfile.ZIP_DEFLATED) as zout:
-            for item in zin.infolist():
-                if item.filename in updated_parts:
-                    zout.writestr(item, updated_parts[item.filename])
-                else:
-                    zout.writestr(item, zin.read(item.filename))
-        tmp_out.replace(out_docx)
+        if not dry_run:
+            assert out_docx is not None
+            out_docx.parent.mkdir(parents=True, exist_ok=True)
+            tmp_out = out_docx.with_suffix(".patch_tmp.docx")
+            with zipfile.ZipFile(tmp_out, "w", zipfile.ZIP_DEFLATED) as zout:
+                for item in zin.infolist():
+                    if item.filename in updated_parts:
+                        zout.writestr(item, updated_parts[item.filename])
+                    else:
+                        zout.writestr(item, zin.read(item.filename))
+            tmp_out.replace(out_docx)
 
     return logs
 
@@ -538,8 +655,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("in_docx", type=Path)
     ap.add_argument("--ops", type=Path, default=None, help="JSON file containing a list of patch operations.")
     ap.add_argument("--op", dest="inline_ops", action="append", default=[], help="Inline JSON patch op (repeatable).")
-    ap.add_argument("--out", type=Path, required=True, help="Output .docx path (may match in_docx for in-place update).")
+    ap.add_argument("--out", type=Path, default=None, help="Output .docx path (may match in_docx; optional with --dry-run).")
+    ap.add_argument("--dry-run", action="store_true", help="Preview matched targets and change counts without writing any file.")
     args = ap.parse_args(argv)
+
+    if not args.dry_run and args.out is None:
+        ap.error("--out is required unless --dry-run is set")
 
     ops: list[dict[str, Any]] = []
     if args.ops is not None:
@@ -556,10 +677,14 @@ def main(argv: list[str] | None = None) -> int:
     if not ops:
         ap.error("Provide at least one operation via --ops or --op")
 
-    logs = patch_docx(args.in_docx.resolve(), ops, args.out.resolve())
+    out_path = args.out.resolve() if args.out is not None else None
+    logs = patch_docx(args.in_docx.resolve(), ops, out_path, dry_run=args.dry_run)
     for line in logs:
         print(f"  {line}")
-    print(f"[OK] Patched docx written: {args.out.resolve()}")
+    if args.dry_run:
+        print("[DRY-RUN] Preview complete; no files written.")
+    else:
+        print(f"[OK] Patched docx written: {out_path}")
     return 0
 
 

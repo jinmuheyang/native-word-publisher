@@ -6,6 +6,7 @@ Use this loop when refining an existing `.docx` or fixing specific page-level is
 
 ```bash
 <skill_dir>/scripts/nwp inspect <doc.docx>          # Compact human/agent summary
+<skill_dir>/scripts/nwp inspect <doc.docx> --audit  # Also flag heading indents, mixed indents, broken REF/dirty fields, missing styles
 <skill_dir>/scripts/nwp inspect <doc.docx> --json   # Machine-readable outline
 ```
 
@@ -16,6 +17,7 @@ Outputs section dimensions (`S[i]`), tables (`T[i]` with rows×cols and column w
 Pass a JSON list via `--ops ops.json` (starter in [examples/patch_ops_sample.json](../examples/patch_ops_sample.json)) or one-off `--op '<json>'`:
 
 ```bash
+<skill_dir>/scripts/nwp patch <doc.docx> --ops ops.json --dry-run       # Preview matched targets without writing
 <skill_dir>/scripts/nwp patch <doc.docx> --ops ops.json --out <patched.docx>
 <skill_dir>/scripts/nwp patch <doc.docx> \
   --op '{"op":"resize_image","target":{"image":0},"width":"80%"}' \

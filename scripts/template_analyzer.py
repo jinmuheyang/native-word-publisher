@@ -171,13 +171,14 @@ def _infer_style_map(resolved_styles: dict[str, dict[str, Any]], body: ET.Elemen
     """
     role_map: dict[str, str] = {}
 
-    # Count actual paragraph style usage in document.xml (excluding short cover lines when finding body prose)
+    # Count actual paragraph style usage in document.xml (paragraphs omitting w:pStyle inherit the default style)
+    default_para_sid = next((sid for sid, info in resolved_styles.items() if info.get("is_default")), None)
     used_counts: Counter[str] = Counter()
     prose_counts: Counter[str] = Counter()
     if body is not None:
         for p in body.findall("w:p", NS):
             ps = p.find("./w:pPr/w:pStyle", NS)
-            sid = ps.get(qn("w:val")) if ps is not None else None
+            sid = (ps.get(qn("w:val")) if ps is not None else None) or default_para_sid
             if sid:
                 used_counts[sid] += 1
                 if len("".join(p.itertext()).strip()) >= 20:
@@ -525,40 +526,72 @@ def _analyze_pdf(file_path: Path, *, preview_dir: Path | None = None) -> dict[st
             text=True,
             errors="ignore",
         )
-        # Parse <word xMin="..." yMin="..." xMax="..." yMax="...">
+        # Parse per-page <page width="..." height="..."> blocks so mixed-size/orientation pages use their own bands
+        page_re = re.compile(r'<page\s+width="([0-9.]+)"\s+height="([0-9.]+)">(.*?)</page>', flags=re.S)
         word_re = re.compile(
             r'<word\s+xMin="([0-9.]+)"\s+yMin="([0-9.]+)"\s+xMax="([0-9.]+)"\s+yMax="([0-9.]+)">([^<]*)</word>'
         )
-        xmins: list[float] = []
-        xmaxs: list[float] = []
-        ymins: list[float] = []
-        ymaxs: list[float] = []
-        heights: Counter[float] = Counter()
-        for m in word_re.finditer(bbox_xml):
-            x0, y0, x1, y1, txt = float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4)), m.group(5)
-            if not txt.strip():
-                continue
-            xmins.append(x0)
-            xmaxs.append(x1)
-            ymins.append(y0)
-            ymaxs.append(y1)
-            h_est = round((y1 - y0) * 0.85, 1)
-            if 6.0 <= h_est <= 36.0:
-                heights[h_est] += len(txt.strip())
+        body_lefts: list[float] = []
+        body_rights: list[float] = []
+        body_tops: list[float] = []
+        body_bottoms: list[float] = []
+        body_heights: Counter[float] = Counter()
+        all_lefts: list[float] = []
+        all_rights: list[float] = []
+        all_tops: list[float] = []
+        all_bottoms: list[float] = []
+        all_heights: Counter[float] = Counter()
 
-        if xmins:
-            # Use 2nd percentile / 98th percentile to ignore stray page numbers or margin notes
-            xmins.sort()
-            xmaxs.sort()
-            ymins.sort()
-            ymaxs.sort()
-            p02 = max(0, int(len(xmins) * 0.02))
-            p98 = min(len(xmaxs) - 1, int(len(xmaxs) * 0.98))
+        page_blocks = [(float(pm.group(1)), float(pm.group(2)), pm.group(3)) for pm in page_re.finditer(bbox_xml)]
+        if not page_blocks:
+            page_blocks = [(w_pt, h_pt, bbox_xml)]
+
+        for pw, ph, chunk_xml in page_blocks:
+            hdr_band = ph * 0.065
+            ftr_band = ph * 0.935
+            for m in word_re.finditer(chunk_xml):
+                x0, y0, x1, y1, txt = float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4)), m.group(5)
+                t_clean = txt.strip()
+                if not t_clean:
+                    continue
+                l_dist, r_dist, t_dist, b_dist = x0, max(0.0, pw - x1), y0, max(0.0, ph - y1)
+                all_lefts.append(l_dist)
+                all_rights.append(r_dist)
+                all_tops.append(t_dist)
+                all_bottoms.append(b_dist)
+                # CJK PDF glyph bboxes include generous ascender/descender padding (~1.43x nominal pt)
+                scale = 0.70 if re.search(r"[\u4e00-\u9fff]", t_clean) else 0.80
+                h_est = round(((y1 - y0) * scale) * 2.0) / 2.0
+                if 6.0 <= h_est <= 36.0:
+                    all_heights[h_est] += len(t_clean)
+                in_body_band = (y0 >= hdr_band) and (y1 <= ftr_band)
+                if in_body_band:
+                    body_lefts.append(l_dist)
+                    body_rights.append(r_dist)
+                    body_tops.append(t_dist)
+                    body_bottoms.append(b_dist)
+                    if 6.0 <= h_est <= 36.0:
+                        body_heights[h_est] += len(t_clean)
+
+        lefts = body_lefts or all_lefts
+        rights = body_rights or all_rights
+        tops = body_tops or all_tops
+        bottoms = body_bottoms or all_bottoms
+        heights = body_heights or all_heights
+        if lefts and tops:
+            lefts.sort()
+            rights.sort()
+            tops.sort()
+            bottoms.sort()
+            p02 = max(0, int(len(lefts) * 0.02))
+            p05 = max(0, int(len(rights) * 0.05))
+            top_cm = round(max(0.8, tops[0] / PT_PER_CM), 2)
+            raw_bottom_cm = round(max(0.8, bottoms[0] / PT_PER_CM), 2)
             margins_cm = {
-                "left": round(max(0.8, xmins[p02] / PT_PER_CM), 2),
-                "right": round(max(0.8, (w_pt - xmaxs[p98]) / PT_PER_CM), 2),
-                "top": round(max(0.8, ymins[p02] / PT_PER_CM), 2),
-                "bottom": round(max(0.8, (h_pt - ymaxs[p98]) / PT_PER_CM), 2),
+                "left": round(max(0.8, lefts[p02] / PT_PER_CM), 2),
+                "right": round(max(0.8, rights[p05] / PT_PER_CM), 2),
+                "top": top_cm,
+                "bottom": raw_bottom_cm if raw_bottom_cm <= 5.0 else top_cm,
             }
         if heights:
             body_size_pt = heights.most_common(1)[0][0]

@@ -13,7 +13,19 @@ from pathlib import Path
 from typing import Any
 import xml.etree.ElementTree as ET
 
-from ooxml_utils import NS, PPR_ORDER, W_NS, get_or_create, make_el, parse_xml, qn, serialize_xml, sort_children
+from ooxml_utils import (
+    NS,
+    PPR_ORDER,
+    RPR_ORDER,
+    W_NS,
+    get_or_create,
+    make_el,
+    parse_xml,
+    qn,
+    remove_children,
+    serialize_xml,
+    sort_children,
+)
 
 PLACEHOLDER_PATTERNS = (
     re.compile(r"^[\s_＿\-—–·.。…/／]+$"),
@@ -231,23 +243,34 @@ def detect_form_slots(docx_path: Path) -> dict[str, Any]:
     return detect_form_slots_from_root(doc_root)
 
 
-def _sample_rpr_from_cell(tc: ET.Element, fallback_tc: ET.Element | None = None) -> ET.Element | None:
-    """Clone formatting rPr from cell (or adjacent label cell, clearing label bold)."""
+def _sample_rpr_from_cell(
+    tc: ET.Element,
+    fallback_tc: ET.Element | None = None,
+    *,
+    strip_bold: bool = False,
+) -> ET.Element | None:
+    """Clone formatting rPr from cell (or adjacent label cell, explicitly disabling bold when requested)."""
+    def _clean(el: ET.Element, force_unbold: bool) -> ET.Element:
+        cloned = copy.deepcopy(el)
+        if force_unbold:
+            remove_children(cloned, ["w:b", "w:bCs"])
+            cloned.append(make_el("w:b", {"w:val": "0"}))
+            cloned.append(make_el("w:bCs", {"w:val": "0"}))
+            sort_children(cloned, RPR_ORDER)
+        return cloned
+
     rpr = tc.find(".//w:r/w:rPr", NS)
     if rpr is not None:
-        return copy.deepcopy(rpr)
+        return _clean(rpr, strip_bold)
     prpr = tc.find(".//w:p/w:pPr/w:rPr", NS)
     if prpr is not None:
-        return copy.deepcopy(prpr)
+        return _clean(prpr, strip_bold)
     if fallback_tc is not None:
         fb = fallback_tc.find(".//w:r/w:rPr", NS)
         if fb is not None:
-            cloned = copy.deepcopy(fb)
-            for btag in (qn("w:b"), qn("w:bCs")):
-                for child in list(cloned):
-                    if child.tag == btag:
-                        cloned.remove(child)
-            return cloned
+            return _clean(fb, True)
+    if strip_bold:
+        return _clean(make_el("w:rPr"), True)
     return None
 
 
@@ -370,7 +393,11 @@ def fill_blank_form(in_docx: Path, fill_spec: dict[str, Any], out_docx: Path) ->
                 fallback_tc = grid[r_idx][c_idx - 1]["tc"] if c_idx > 0 else None
                 existing_paras = tc.findall("w:p", NS)
                 base_ppr = existing_paras[0].find("w:pPr", NS) if existing_paras else None
-                base_rpr = _sample_rpr_from_cell(tc, fallback_tc)
+                base_rpr = _sample_rpr_from_cell(
+                    tc,
+                    fallback_tc,
+                    strip_bold=(slot["mode"] == "append_after_label"),
+                )
 
                 if slot["mode"] == "append_after_label":
                     # Preserve first paragraph (label), replace blank trailing paragraphs

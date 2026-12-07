@@ -13,6 +13,19 @@ Unlike simple Markdown-to-DOCX converters, it combines three pillars:
 
 ---
 
+## Visual Showcase
+
+### 1. Markdown → Publication-Grade Native Word (OMML + Three-Line Table + Typst Dual-Track SVG)
+![Markdown to publication-grade native Word comparison](./docs/showcase/01_academic_publishing.png)
+
+### 2. Zero-Tag Blank Institutional Form Filling (`nwp fill-form`)
+![Blank institutional Word form before and after nwp fill-form](./docs/showcase/02_blank_form_filling.png)
+
+### 3. PDF Style Reference Reverse-Engineering (`nwp analyze --emit-override` → `nwp build`)
+![PDF style reference reverse-engineering into native Word](./docs/showcase/03_pdf_reference_reproduction.png)
+
+---
+
 ## Platform Support
 
 | Tier | Platform | Capabilities |
@@ -25,12 +38,20 @@ Unlike simple Markdown-to-DOCX converters, it combines three pillars:
 ## Quick Installation
 
 ### 1. Install as an Agent Skill
-Clone into your agent's global or project skills directory (works with Antigravity, Claude Code, Codex, Cursor, etc.):
+Clone into your agent's global or project skills directory (standard `SKILL.md` layout compatible with Antigravity, Claude Code, Codex, Cursor, etc.):
 
 ```bash
-# Example for Antigravity
+# Antigravity
 git clone https://github.com/jinmuheyang/native-word-publisher.git \
   ~/.gemini/config/skills/native-word-publisher
+
+# Claude Code
+git clone https://github.com/jinmuheyang/native-word-publisher.git \
+  ~/.claude/skills/native-word-publisher
+
+# OpenAI Codex
+git clone https://github.com/jinmuheyang/native-word-publisher.git \
+  ~/.codex/skills/native-word-publisher
 ```
 
 ### 2. Prerequisites & One-Command Bootstrap
@@ -90,7 +111,10 @@ Then bootstrap the skill's isolated Python 3.12+ virtual environment:
 
 ### 4. Eyes-on-Page Surgical Refinement (`inspect` + `patch`)
 ```bash
-./scripts/nwp inspect thesis_final.docx
+./scripts/nwp inspect thesis_final.docx --audit
+./scripts/nwp patch thesis_final.docx --dry-run \
+  --op '{"op":"insert_page_break","target":{"heading":"Chapter 2"},"position":"before"}' \
+  --op '{"op":"resize_image","target":{"image":0},"width":"80%"}'
 ./scripts/nwp patch thesis_final.docx \
   --op '{"op":"insert_page_break","target":{"heading":"Chapter 2"},"position":"before"}' \
   --op '{"op":"resize_image","target":{"image":0},"width":"80%"}' \

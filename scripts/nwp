@@ -43,12 +43,21 @@ if [[ "${1:-}" == "setup" ]]; then
     if [[ -n "$PYTHON_BIN" ]]; then
       VENV_ARGS+=(--python "$PYTHON_BIN")
     fi
-    "$UV_BIN" venv "${VENV_ARGS[@]}" "$SKILL_DIR/.venv"
-    "$UV_BIN" pip install "${PIP_ARGS[@]}" --python "$SKILL_DIR/.venv/bin/python" -r "$SKILL_DIR/pyproject.toml"
+    "$UV_BIN" venv ${VENV_ARGS[@]+"${VENV_ARGS[@]}"} "$SKILL_DIR/.venv"
+    "$UV_BIN" pip install ${PIP_ARGS[@]+"${PIP_ARGS[@]}"} --python "$SKILL_DIR/.venv/bin/python" -r "$SKILL_DIR/pyproject.toml"
   else
     BASE_PY="${PYTHON_BIN:-$(command -v python3)}"
+    "$BASE_PY" -c 'import sys; req=(3, 12); cur=sys.version_info[:2]; sys.exit(0 if cur >= req else f"native-word-publisher requires Python >= 3.12, found {cur[0]}.{cur[1]}")'
     "$BASE_PY" -m venv "$SKILL_DIR/.venv"
-    "$SKILL_DIR/.venv/bin/python" -m pip install -e "$SKILL_DIR"
+    PIP_EXTRA=()
+    if [[ "$OFFLINE" -eq 1 ]]; then
+      PIP_EXTRA+=(--no-index)
+    fi
+    "$SKILL_DIR/.venv/bin/python" -c '
+import pathlib, subprocess, sys, tomllib
+deps = tomllib.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))["project"]["dependencies"]
+subprocess.run([sys.executable, "-m", "pip", "install", *sys.argv[2:], *deps], check=True)
+' "$SKILL_DIR/pyproject.toml" ${PIP_EXTRA[@]+"${PIP_EXTRA[@]}"}
   fi
   echo "[OK] Environment ready: $SKILL_DIR/.venv"
   exit 0

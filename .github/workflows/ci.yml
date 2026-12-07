@@ -20,25 +20,44 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Pandoc (Ubuntu)
+      - name: Install toolchain (Ubuntu)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pandoc
+        run: sudo apt-get update && sudo apt-get install -y pandoc poppler-utils libreoffice-writer fonts-noto-cjk
 
-      - name: Install Pandoc (macOS)
+      - name: Install toolchain (macOS)
         if: runner.os == 'macOS'
-        run: brew install pandoc
+        run: brew install pandoc poppler
 
-      - name: Install Python dependencies
+      - name: Bootstrap Python environment via nwp setup
         run: |
-          python3 -m venv .venv
-          .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install docxtpl fonttools lxml matplotlib pillow python-docx
+          chmod +x scripts/nwp
+          ./scripts/nwp setup
 
       - name: Run nwp doctor and themes
         run: |
-          chmod +x scripts/nwp
           ./scripts/nwp doctor
           ./scripts/nwp themes
 
       - name: Run unittest suite
         run: .venv/bin/python -m unittest discover -s tests -v
+
+      - name: Tier-2 end-to-end LibreOffice PDF & preview smoke test (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          cat <<'EOF' > /tmp/ci_smoke.md
+          # CI 端到端冒烟验证
+
+          正文含行内公式 $E = mc^2$ 与 [重点标注]{color="#B91C1C" bold="true"}。
+
+          | 指标 | 基线 | 本方案 |
+          |---|---:|---:|
+          | 延迟 (ms) | 12.4 | 3.1 |
+
+          : 表 1 自动化冒烟测试对比表（测试条件：GitHub Actions 无头 Linux 环境验证）
+          EOF
+          ./scripts/nwp build /tmp/ci_smoke.md --compiler pandoc --style-override examples/style_override_sample.json --out /tmp/ci_smoke.docx
+          ./scripts/nwp inspect /tmp/ci_smoke.docx --audit
+          ./scripts/nwp patch /tmp/ci_smoke.docx --dry-run --op '{"op":"replace_text","find":"冒烟验证","replace":"发布验证"}'
+          ./scripts/nwp export /tmp/ci_smoke.docx --pdf /tmp/ci_smoke.pdf --pdf-engine libreoffice
+          ./scripts/nwp verify /tmp/ci_smoke.docx --pdf /tmp/ci_smoke.pdf --preview-dir /tmp/ci_preview
+          ls -l /tmp/ci_preview/*.png

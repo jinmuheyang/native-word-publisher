@@ -12,6 +12,7 @@ Supports:
 from __future__ import annotations
 
 import copy
+import difflib
 import re
 from typing import Any
 
@@ -217,8 +218,141 @@ def _deep_merge_raw(dst: dict, src: dict) -> dict:
     return dst
 
 
+RAW_THEME_SECTIONS: set[str] = {"fonts", "sizes_half_pt", "colors", "typography"}
+THEME_METADATA_KEYS: set[str] = {"name", "display_name", "description"}
+
+HEADING_LEVEL_KEYS: set[str] = {
+    "font_cjk",
+    "font_latin",
+    "size",
+    "color",
+    "bold",
+    "italic",
+    "align",
+    "space_before",
+    "space_after",
+    "line_spacing",
+    "page_break_before",
+    "style",
+}
+
+OVERRIDE_SCHEMA: dict[str, set[str]] = {
+    "page": {
+        "size",
+        "width",
+        "height",
+        "width_dxa",
+        "height_dxa",
+        "margin_top_dxa",
+        "margin_bottom_dxa",
+        "margin_left_dxa",
+        "margin_right_dxa",
+        "header_dxa",
+        "footer_dxa",
+        "wide_bleed_dxa",
+        "gutter_dxa",
+        "margin_top",
+        "margin_bottom",
+        "margin_left",
+        "margin_right",
+        "header",
+        "footer",
+        "gutter",
+        "wide_bleed",
+        "margins",
+        "orientation",
+        "different_first_page",
+        "odd_even_headers",
+    },
+    "body": {
+        "font_cjk",
+        "font_latin",
+        "size",
+        "list_size",
+        "color",
+        "line_spacing",
+        "space_before",
+        "space_after",
+        "first_line_chars",
+        "first_line_indent",
+        "align",
+    },
+    "headings": {"font_cjk", "font_latin", "color", "h1", "h2", "h3", "h4"},
+    "callout": {"font_cjk", "font_latin", "size", "bg", "border", "style"},
+    "table": {
+        "style",
+        "header_bg",
+        "header_text",
+        "header_bold",
+        "zebra_bg",
+        "border_color",
+        "border_strong_color",
+        "font_size",
+        "dense_font_size",
+        "threeparttable",
+        "wide_bleed",
+    },
+    "header_footer": {
+        "header_left",
+        "header_center",
+        "header_right",
+        "header_even_left",
+        "header_even_center",
+        "header_even_right",
+        "header_rule",
+        "footer_style",
+        "footer_align",
+        "size",
+    },
+    "code": {"font_latin", "font_cjk", "size", "color", "bg", "pill"},
+    "math": {"font"},
+}
+
+
+def _unknown_key_error(path: str, bad_key: str, allowed: set[str]) -> ValueError:
+    prefix = f"{path}." if path else ""
+    matches = difflib.get_close_matches(bad_key, sorted(allowed), n=3, cutoff=0.45)
+    hint = f" (did you mean: {', '.join(repr(prefix + m) for m in matches)}?)" if matches else ""
+    return ValueError(f"Unknown style override key {prefix + bad_key!r}{hint}")
+
+
+def validate_style_overrides(overrides: dict[str, Any]) -> None:
+    """Fail fast on unknown override sections or misspelled keys instead of silently ignoring them."""
+    if not isinstance(overrides, dict):
+        raise ValueError(f"Style overrides must be a JSON object, got {type(overrides).__name__}")
+    allowed_top = set(OVERRIDE_SCHEMA) | RAW_THEME_SECTIONS | THEME_METADATA_KEYS
+    for sec, val in overrides.items():
+        if sec.startswith(("$", "_")):
+            continue
+        if sec not in allowed_top:
+            raise _unknown_key_error("", sec, allowed_top)
+        if sec in THEME_METADATA_KEYS:
+            if not isinstance(val, str):
+                raise ValueError(f"Style override metadata {sec!r} must be a string, got {type(val).__name__}")
+            continue
+        if not isinstance(val, dict):
+            raise ValueError(f"Style override section {sec!r} must be an object, got {type(val).__name__}")
+        if sec in RAW_THEME_SECTIONS:
+            continue
+        allowed_sub = OVERRIDE_SCHEMA[sec]
+        for k, subval in val.items():
+            if k.startswith(("$", "_")):
+                continue
+            if k not in allowed_sub:
+                raise _unknown_key_error(sec, k, allowed_sub)
+            if sec == "headings" and k in ("h1", "h2", "h3", "h4"):
+                if not isinstance(subval, dict):
+                    raise ValueError(f"Style override 'headings.{k}' must be an object, got {type(subval).__name__}")
+                for hk in subval:
+                    if hk.startswith(("$", "_")):
+                        continue
+                    if hk not in HEADING_LEVEL_KEYS:
+                        raise _unknown_key_error(f"headings.{k}", hk, HEADING_LEVEL_KEYS)
+
+
 def apply_style_overrides(base_theme: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
     """Deep-merge human-friendly style overrides onto a theme dictionary without mutating the input."""
+    validate_style_overrides(overrides)
     theme = copy.deepcopy(base_theme)
     pg = theme.setdefault("page", {})
     fonts = theme.setdefault("fonts", {})
@@ -292,6 +426,8 @@ def apply_style_overrides(base_theme: dict[str, Any], overrides: dict[str, Any])
             sizes.setdefault("list", sizes["body"])
             if "list_size" not in ob:
                 sizes["list"] = sizes["body"]
+        if "list_size" in ob:
+            sizes["list"] = parse_font_size_half_pt(ob["list_size"])
         if "color" in ob:
             colors["ink"] = parse_color(ob["color"])
         if "line_spacing" in ob:

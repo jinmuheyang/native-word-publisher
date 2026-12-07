@@ -320,13 +320,20 @@ def apply_overrides_to_reference_docx(
                 by_id = {st.get(qn("w:styleId")): st for st in s_root.findall("w:style", NS) if st.get(qn("w:styleId"))}
 
                 if "body" in overrides:
-                    body_targets = {style_map.get("body"), "Normal", "BodyText", "FirstParagraph"}
+                    ob = overrides["body"]
+                    body_sid = style_map.get("body")
+                    # When body_sid == Normal and an indent override is requested, preserve existing template
+                    # BodyText/FirstParagraph definitions intact (e.g. for preserved cover styles inheriting them);
+                    # compiled prose is routed to a dedicated NwpBodyIndented style after compilation.
+                    if body_sid == "Normal" and any(k in ob for k in ("first_line_indent", "first_line_chars")):
+                        body_targets = {"Normal"}
+                    else:
+                        body_targets = {body_sid, "Normal", "BodyText", "FirstParagraph"}
                     for sid in body_targets:
                         st = by_id.get(sid)
                         if st is None:
                             continue
                         rpr = get_or_create(st, "w:rPr")
-                        ob = overrides["body"]
                         set_rpr(
                             rpr,
                             latin_font=eff["fonts"]["latin_body"] if "font_latin" in ob else None,
@@ -344,12 +351,20 @@ def apply_overrides_to_reference_docx(
                                 sp.set(qn("w:before"), str(eff["typography"].get("body_before", 0)))
                             if "space_after" in ob:
                                 sp.set(qn("w:after"), str(eff["typography"]["body_after"]))
-                        if "first_line_chars" in ob and sid != "Normal":
-                            remove_children(ppr, ["w:ind"])
-                            ch = eff["typography"]["first_line_chars"]
-                            ppr.append(
-                                make_el("w:ind", {"w:firstLineChars": str(ch)} if ch > 0 else {"w:firstLineChars": "0", "w:firstLine": "0"})
-                            )
+                        if ("first_line_indent" in ob or "first_line_chars" in ob) and sid != "Normal":
+                            ind = get_or_create(ppr, "w:ind")
+                            for attr in ("w:firstLine", "w:firstLineChars", "w:hanging", "w:hangingChars"):
+                                ind.attrib.pop(qn(attr), None)
+                            if "first_line_indent" in ob:
+                                dxa = eff["typography"].get("first_line_indent_dxa", 0)
+                                ind.set(qn("w:firstLine"), str(dxa))
+                                if dxa == 0:
+                                    ind.set(qn("w:firstLineChars"), "0")
+                            else:
+                                ch = eff["typography"]["first_line_chars"]
+                                ind.set(qn("w:firstLineChars"), str(ch))
+                                if ch == 0:
+                                    ind.set(qn("w:firstLine"), "0")
                         if "align" in ob:
                             remove_children(ppr, ["w:jc"])
                             ppr.append(make_el("w:jc", {"w:val": eff["typography"]["body_align"]}))
@@ -357,8 +372,12 @@ def apply_overrides_to_reference_docx(
 
                 if "headings" in overrides:
                     oh = overrides["headings"]
+                    shared_cjk = eff["fonts"]["cjk_heading"] if "font_cjk" in oh else None
+                    shared_latin = eff["fonts"]["latin_heading"] if "font_latin" in oh else None
+                    shared_color = eff["colors"]["heading"] if "color" in oh else None
+                    has_shared = any(x is not None for x in (shared_cjk, shared_latin, shared_color))
                     for lvl, pandoc_id in (("h1", "Heading1"), ("h2", "Heading2"), ("h3", "Heading3"), ("h4", "Heading4")):
-                        if lvl not in oh:
+                        if lvl not in oh and not has_shared:
                             continue
                         hv = eff.get("headings", {}).get(lvl, {})
                         for sid in {style_map.get(lvl), pandoc_id}:
@@ -368,10 +387,10 @@ def apply_overrides_to_reference_docx(
                             rpr = get_or_create(st, "w:rPr")
                             set_rpr(
                                 rpr,
-                                latin_font=hv.get("font_latin"),
-                                cjk_font=hv.get("font_cjk"),
+                                latin_font=hv.get("font_latin") or shared_latin,
+                                cjk_font=hv.get("font_cjk") or shared_cjk,
                                 sz=hv.get("size"),
-                                color=hv.get("color"),
+                                color=hv.get("color") or shared_color,
                                 bold=hv.get("bold"),
                                 italic=hv.get("italic"),
                             )
@@ -397,6 +416,60 @@ def apply_overrides_to_reference_docx(
 
             zout.writestr(item, data)
     tmp_out.replace(ref_docx)
+
+
+def allocate_unique_style_id(docx_path: Path, base_id: str = "NwpBodyIndented") -> str:
+    """Return `base_id` or a numbered variant guaranteed not to collide with any existing styleId in docx_path."""
+    existing: set[str] = set()
+    with zipfile.ZipFile(docx_path, "r") as zf:
+        if "word/styles.xml" in zf.namelist():
+            s_root, _ = parse_xml(zf.read("word/styles.xml"))
+            existing = {st.get(qn("w:styleId")) or "" for st in s_root.findall("w:style", NS)}
+    if base_id not in existing:
+        return base_id
+    idx = 2
+    while f"{base_id}{idx}" in existing:
+        idx += 1
+    return f"{base_id}{idx}"
+
+
+def ensure_normal_indented_body_style(
+    out_docx: Path,
+    body_override: dict[str, Any],
+    eff_theme: dict[str, Any],
+    *,
+    style_id: str = "NwpBodyIndented",
+) -> None:
+    """Inject a dedicated Normal-based style carrying only the requested body indent delta."""
+    tmp_out = out_docx.with_suffix(".nwpbody_tmp.docx")
+    with zipfile.ZipFile(out_docx, "r") as zin, zipfile.ZipFile(tmp_out, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "word/styles.xml":
+                s_root, s_ns = parse_xml(data)
+                if s_root.find(f"./w:style[@w:styleId='{style_id}']", NS) is None:
+                    st = make_el("w:style", {"w:type": "paragraph", "w:customStyle": "1", "w:styleId": style_id})
+                    st.append(make_el("w:name", {"w:val": style_id}))
+                    st.append(make_el("w:basedOn", {"w:val": "Normal"}))
+                    ppr = make_el("w:pPr")
+                    ind = make_el("w:ind")
+                    if "first_line_indent" in body_override:
+                        dxa = eff_theme["typography"].get("first_line_indent_dxa", 0)
+                        ind.set(qn("w:firstLine"), str(dxa))
+                        if dxa == 0:
+                            ind.set(qn("w:firstLineChars"), "0")
+                    elif "first_line_chars" in body_override:
+                        ch = eff_theme["typography"].get("first_line_chars", 0)
+                        ind.set(qn("w:firstLineChars"), str(ch))
+                        if ch == 0:
+                            ind.set(qn("w:firstLine"), "0")
+                    ppr.append(ind)
+                    sort_children(ppr, PPR_ORDER)
+                    st.append(ppr)
+                    s_root.append(st)
+                    data = serialize_xml(s_root, s_ns)
+            zout.writestr(item, data)
+    tmp_out.replace(out_docx)
 
 
 def splice_frontmatter_from_template(
@@ -465,11 +538,14 @@ def splice_frontmatter_from_template(
         rid_remap: dict[str, str] = {}
         new_rel_entries: list[tuple[str, str, str, str]] = []
         tpl_ct_map: dict[str, str] = {}
+        tpl_ct_defaults: dict[str, str] = {}
         if "[Content_Types].xml" in tpl_names:
             tct_root, _ = parse_xml(ztpl.read("[Content_Types].xml"))
             for el in tct_root:
                 if el.tag == f"{{{CT_NS}}}Override" and el.get("PartName") and el.get("ContentType"):
                     tpl_ct_map[el.get("PartName")] = el.get("ContentType")
+                elif el.tag == f"{{{CT_NS}}}Default" and el.get("Extension") and el.get("ContentType"):
+                    tpl_ct_defaults[el.get("Extension").lower()] = el.get("ContentType")
 
         with zipfile.ZipFile(compiled_body_docx, "r") as zbody:
             body_names = set(zbody.namelist())
@@ -479,7 +555,175 @@ def splice_frontmatter_from_template(
             body_ct_root, body_ct_ns = parse_xml(zbody.read("[Content_Types].xml"))
 
             existing_rids = {el.get("Id", "") for el in body_rels_root}
+            body_ct_overrides = {
+                el.get("PartName"): el.get("ContentType")
+                for el in body_ct_root
+                if el.tag == f"{{{CT_NS}}}Override" and el.get("PartName")
+            }
+            body_ct_defaults = {
+                (el.get("Extension") or "").lower(): el.get("ContentType", "")
+                for el in body_ct_root
+                if el.tag == f"{{{CT_NS}}}Default" and el.get("Extension")
+            }
             next_idx = 1
+            # Never copy the discarded template main document if a header/footer links to document.xml#Bookmark
+            copied_part_map: dict[str, str] = {"word/document.xml": "word/document.xml"}
+            in_progress: set[str] = set()
+            pending_rels: list[tuple[str, str, ET.Element, dict[str, str], list[tuple[ET.Element, str, str]]]] = []
+
+            def _effective_ct(member: str, overrides_map: dict[str, str], defaults_map: dict[str, str]) -> str | None:
+                pn = "/" + member
+                if pn in overrides_map:
+                    return overrides_map[pn]
+                ext_low = posixpath.splitext(member)[1].lstrip(".").lower()
+                return defaults_map.get(ext_low) if ext_low else None
+
+            def _ensure_content_type(src_member: str, dst_member: str) -> None:
+                src_pn = "/" + src_member
+                dst_pn = "/" + dst_member
+                ext_low = posixpath.splitext(dst_member)[1].lstrip(".").lower()
+                src_eff_ct = tpl_ct_map.get(src_pn) or tpl_ct_defaults.get(
+                    posixpath.splitext(src_member)[1].lstrip(".").lower()
+                )
+                if not src_eff_ct:
+                    return
+                if src_pn in tpl_ct_map:
+                    if dst_pn not in body_ct_overrides:
+                        ov = ET.Element(f"{{{CT_NS}}}Override")
+                        ov.set("PartName", dst_pn)
+                        ov.set("ContentType", src_eff_ct)
+                        body_ct_root.append(ov)
+                        body_ct_overrides[dst_pn] = src_eff_ct
+                    return
+                if ext_low and ext_low not in body_ct_defaults:
+                    df = ET.Element(f"{{{CT_NS}}}Default")
+                    df.set("Extension", ext_low)
+                    df.set("ContentType", src_eff_ct)
+                    body_ct_root.append(df)
+                    body_ct_defaults[ext_low] = src_eff_ct
+                elif ext_low and body_ct_defaults.get(ext_low) != src_eff_ct and dst_pn not in body_ct_overrides:
+                    ov = ET.Element(f"{{{CT_NS}}}Override")
+                    ov.set("PartName", dst_pn)
+                    ov.set("ContentType", src_eff_ct)
+                    body_ct_root.append(ov)
+                    body_ct_overrides[dst_pn] = src_eff_ct
+
+            def _allocate_unique_member(src_member: str) -> str:
+                nonlocal next_idx
+                stem, ext = posixpath.splitext(posixpath.basename(src_member))
+                sub_dir = posixpath.dirname(src_member)
+                while True:
+                    cand_name = f"{stem}_fm{next_idx}{ext}"
+                    next_idx += 1
+                    cand = posixpath.join(sub_dir, cand_name) if sub_dir else cand_name
+                    cand_rels = posixpath.join(posixpath.dirname(cand), "_rels", posixpath.basename(cand) + ".rels")
+                    if (
+                        cand not in body_names
+                        and cand not in copied_blobs
+                        and cand_rels not in body_names
+                        and cand_rels not in copied_blobs
+                    ):
+                        return cand
+
+            def _copy_part_recursive(src_member: str) -> str:
+                """Recursively copy a template part and all transitive .rels dependencies without collisions."""
+                if src_member in copied_part_map:
+                    return copied_part_map[src_member]
+                if src_member not in tpl_names:
+                    return src_member
+
+                src_bytes = ztpl.read(src_member)
+                src_dir = posixpath.dirname(src_member)
+                src_rels = posixpath.join(src_dir, "_rels", posixpath.basename(src_member) + ".rels")
+                has_src_rels = src_rels in tpl_names
+
+                # Pre-register placeholder to break any cyclic references safely
+                copied_part_map[src_member] = src_member
+                in_progress.add(src_member)
+                depends_on_cycle = False
+
+                resolved_rel_srcs: list[tuple[ET.Element, str, str]] = []
+                pr_root: ET.Element | None = None
+                pr_ns: dict[str, str] = {}
+                try:
+                    if has_src_rels:
+                        pr_root, pr_ns = parse_xml(ztpl.read(src_rels))
+                        for nrel in pr_root.findall(f"{{{REL_NS}}}Relationship"):
+                            if (nrel.get("TargetMode") or "").lower() == "external":
+                                continue
+                            ntarget = nrel.get("Target", "")
+                            if not ntarget:
+                                continue
+                            npath, hash_sep, nfrag = ntarget.partition("#")
+                            if not npath:
+                                continue
+                            n_src = (
+                                npath.lstrip("/")
+                                if npath.startswith("/")
+                                else posixpath.normpath(posixpath.join(src_dir, npath))
+                            )
+                            if n_src in tpl_names:
+                                if n_src in in_progress:
+                                    depends_on_cycle = True
+                                else:
+                                    _copy_part_recursive(n_src)
+                                resolved_rel_srcs.append((nrel, n_src, hash_sep + nfrag))
+
+                    def _serialize_rels_for(dst_member_path: str) -> bytes | None:
+                        if pr_root is None:
+                            return None
+                        dst_dir = posixpath.dirname(dst_member_path)
+                        for nrel, n_src, frag_tail in resolved_rel_srcs:
+                            n_dst = copied_part_map.get(n_src, n_src)
+                            nrel.set("Target", posixpath.relpath(n_dst, dst_dir) + frag_tail)
+                        return serialize_xml(pr_root, pr_ns)
+
+                    # Reuse body's existing part ONLY when bytes, remapped .rels, AND effective content type match,
+                    # and the part does not hold an unresolved back-edge into an active cycle ancestor.
+                    src_ct = _effective_ct(src_member, tpl_ct_map, tpl_ct_defaults)
+                    dst_ct = _effective_ct(src_member, body_ct_overrides, body_ct_defaults)
+                    can_reuse = (
+                        not depends_on_cycle
+                        and src_member in body_names
+                        and zbody.read(src_member) == src_bytes
+                        and (src_ct is None or src_ct == dst_ct)
+                    )
+                    if can_reuse:
+                        if has_src_rels:
+                            candidate_rels_bytes = _serialize_rels_for(src_member)
+                            can_reuse = (src_rels in body_names) and (zbody.read(src_rels) == candidate_rels_bytes)
+                        else:
+                            can_reuse = src_rels not in body_names
+
+                    if can_reuse:
+                        copied_part_map[src_member] = src_member
+                        return src_member
+
+                    if (
+                        src_member not in body_names
+                        and src_member not in copied_blobs
+                        and (not has_src_rels or (src_rels not in body_names and src_rels not in copied_blobs))
+                    ):
+                        dst_member = src_member
+                    else:
+                        dst_member = _allocate_unique_member(src_member)
+
+                    copied_part_map[src_member] = dst_member
+                    copied_blobs[dst_member] = src_bytes
+                    _ensure_content_type(src_member, dst_member)
+
+                    if has_src_rels and pr_root is not None:
+                        dst_part_rels = posixpath.join(
+                            posixpath.dirname(dst_member), "_rels", posixpath.basename(dst_member) + ".rels"
+                        )
+                        # Reserve slot immediately for collision checks; finalize targets once full copied_part_map settles
+                        copied_blobs[dst_part_rels] = b""
+                        pending_rels.append((dst_member, dst_part_rels, pr_root, pr_ns, resolved_rel_srcs))
+
+                    return dst_member
+                finally:
+                    in_progress.discard(src_member)
+
             for old_rid in sorted(used_rids):
                 rtype, target, tmode = tpl_rels[old_rid]
                 while f"rIdFm{next_idx}" in existing_rids:
@@ -493,41 +737,25 @@ def splice_frontmatter_from_template(
                     new_rel_entries.append((new_rid, rtype, target, tmode))
                     continue
 
-                src_member = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join("word", target))
-                dst_target = target
+                tpath, hash_sep, tfrag = target.partition("#")
+                if not tpath:
+                    new_rel_entries.append((new_rid, rtype, target, tmode))
+                    continue
+                src_member = tpath.lstrip("/") if tpath.startswith("/") else posixpath.normpath(posixpath.join("word", tpath))
                 if src_member in tpl_names:
-                    # Copy with collision-safe name if already present and bytes differ
-                    src_bytes = ztpl.read(src_member)
-                    if src_member in body_names and zbody.read(src_member) != src_bytes:
-                        stem, ext = posixpath.splitext(posixpath.basename(src_member))
-                        sub_dir = posixpath.dirname(target)
-                        new_name = f"{stem}_fm{next_idx}{ext}"
-                        dst_target = posixpath.join(sub_dir, new_name) if sub_dir else new_name
-                        dst_member = posixpath.normpath(posixpath.join("word", dst_target))
-                    else:
-                        dst_member = src_member
-                    if dst_member not in body_names:
-                        copied_blobs[dst_member] = src_bytes
-                        # Copy nested rels for header/footer parts if present
-                        part_rels = posixpath.join(
-                            posixpath.dirname(src_member), "_rels", posixpath.basename(src_member) + ".rels"
-                        )
-                        if part_rels in tpl_names:
-                            dst_part_rels = posixpath.join(
-                                posixpath.dirname(dst_member), "_rels", posixpath.basename(dst_member) + ".rels"
-                            )
-                            copied_blobs[dst_part_rels] = ztpl.read(part_rels)
-                        # Ensure [Content_Types].xml override exists for copied XML parts
-                        part_name = "/" + dst_member
-                        src_part_name = "/" + src_member
-                        if src_part_name in tpl_ct_map:
-                            existing_pns = {el.get("PartName") for el in body_ct_root}
-                            if part_name not in existing_pns:
-                                ov = ET.Element(f"{{{CT_NS}}}Override")
-                                ov.set("PartName", part_name)
-                                ov.set("ContentType", tpl_ct_map[src_part_name])
-                                body_ct_root.append(ov)
+                    dst_member = _copy_part_recursive(src_member)
+                    dst_target = posixpath.relpath(dst_member, "word") + hash_sep + tfrag
+                else:
+                    dst_target = target
                 new_rel_entries.append((new_rid, rtype, dst_target, tmode))
+
+            # Finalize all copied .rels targets using complete copied_part_map (resolves self-links & cycles)
+            for dst_member, dst_part_rels, pr_root, pr_ns, rel_srcs in pending_rels:
+                dst_dir = posixpath.dirname(dst_member)
+                for nrel, n_src, frag_tail in rel_srcs:
+                    n_dst = copied_part_map.get(n_src, n_src)
+                    nrel.set("Target", posixpath.relpath(n_dst, dst_dir) + frag_tail)
+                copied_blobs[dst_part_rels] = serialize_xml(pr_root, pr_ns)
 
             # Remap rIds inside front-matter nodes
             for node in fm_nodes:

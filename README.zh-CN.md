@@ -20,15 +20,45 @@
 
 ---
 
+## 效果实拍对比
+
+### 1. Markdown → 出版级原生 Word（OMML 公式 + 三线表 + Typst 双轨矢量图）
+![Markdown 转出版级原生 Word 对比](./docs/showcase/01_academic_publishing.png)
+
+### 2. 空白官方审批表免改造填报（`nwp fill-form`，无需 `{{ var }}`）
+![空白 Word 审批表填充前后对比](./docs/showcase/02_blank_form_filling.png)
+
+### 3. PDF 样张风格反演复刻（`nwp analyze --emit-override` → `nwp build`）
+![PDF 样张逆向复刻为原生 Word 对比](./docs/showcase/03_pdf_reference_reproduction.png)
+
+---
+
+## 平台支持矩阵
+
+| 级别 | 平台 | 完整能力 |
+|---|---|---|
+| **Tier 1（全保真）** | **macOS + Microsoft Word** | 全部核心能力 + 零弹窗 MS Word 域/目录刷新、TrueType 子集嵌字（`--embed-fonts`）与原生 Word PDF 导出 |
+| **Tier 2（跨平台）** | **macOS / Linux / Windows** | 完整 `.docx` 编译、模板提取与复刻、空白表填报、`docxtpl`、`inspect`/`patch`、双轨 SVG 嵌入、`verify`，以及无头 LibreOffice PDF 导出 + `pdftoppm` 逐页视觉审校 |
+
+---
+
 ## 快速安装
 
 ### 1. 安装到 Agent Skills 目录
-兼容 Antigravity、Claude Code、Codex、Cursor 等支持 Agent Skills 的工具：
+采用标准 `SKILL.md` 目录结构，兼容 Antigravity、Claude Code、Codex、Cursor 等主流 Agent 工具：
 
 ```bash
-# 以 Antigravity 全局 Skill 为例
+# Antigravity
 git clone https://github.com/jinmuheyang/native-word-publisher.git \
   ~/.gemini/config/skills/native-word-publisher
+
+# Claude Code
+git clone https://github.com/jinmuheyang/native-word-publisher.git \
+  ~/.claude/skills/native-word-publisher
+
+# OpenAI Codex
+git clone https://github.com/jinmuheyang/native-word-publisher.git \
+  ~/.codex/skills/native-word-publisher
 ```
 
 ### 2. 基础依赖与一键初始化
@@ -86,7 +116,10 @@ sudo apt-get install -y pandoc poppler-utils libreoffice librsvg2-bin
 
 ### 4. 根据视觉检查结果做外科微调
 ```bash
-./scripts/nwp inspect thesis_final.docx
+./scripts/nwp inspect thesis_final.docx --audit
+./scripts/nwp patch thesis_final.docx --dry-run \
+  --op '{"op":"insert_page_break","target":{"heading":"二、"},"position":"before"}' \
+  --op '{"op":"resize_image","target":{"image":0},"width":"80%"}'
 ./scripts/nwp patch thesis_final.docx \
   --op '{"op":"insert_page_break","target":{"heading":"二、"},"position":"before"}' \
   --op '{"op":"resize_image","target":{"image":0},"width":"80%"}' \

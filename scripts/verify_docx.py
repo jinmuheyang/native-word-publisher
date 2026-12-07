@@ -152,22 +152,39 @@ def verify_docx(
             else f"Found {len(dirty_hits)} dirty field trigger(s) in {sorted(set(dirty_hits))}",
         )
 
-        doc_rel_map: dict[str, tuple[str, str]] = {}
+        rels_by_member: dict[str, dict[str, tuple[str, str]]] = {}
         dangling_targets: list[str] = []
-        if rels_root is not None:
-            for rel in rels_root.findall(f"{{{REL_NS}}}Relationship"):
+        total_rels_checked = 0
+        rels_members = sorted(m for m in parsed if m.endswith(".rels"))
+        for rels_member in rels_members:
+            r_el = parsed[rels_member]
+            rmap: dict[str, tuple[str, str]] = {}
+            for rel in r_el.findall(f"{{{REL_NS}}}Relationship"):
                 rid = rel.get("Id", "")
                 target = rel.get("Target", "")
                 mode = rel.get("TargetMode", "")
-                doc_rel_map[rid] = (target, mode)
+                total_rels_checked += 1
+                rmap[rid] = (target, mode)
                 if mode.lower() != "external" and target:
-                    resolved = _resolve_rel_target("word/_rels/document.xml.rels", target)
+                    target_path, _, _ = target.partition("#")
+                    if not target_path:
+                        # Fragment-only URI targets the source part owning this .rels file
+                        src_name = posixpath.basename(rels_member).removesuffix(".rels")
+                        if src_name:
+                            resolved = _resolve_rel_target(rels_member, src_name)
+                        else:
+                            continue
+                    else:
+                        resolved = _resolve_rel_target(rels_member, target_path)
                     if resolved not in names:
-                        dangling_targets.append(f"{rid}->{resolved}")
+                        src_label = posixpath.basename(rels_member).removesuffix(".rels") or rels_member
+                        dangling_targets.append(f"{src_label}:{rid}->{resolved}")
+            rels_by_member[rels_member] = rmap
+        if rels_members:
             record(
                 "rels_targets_exist",
                 not dangling_targets,
-                f"All {len(doc_rel_map)} document relationships resolve"
+                f"All {total_rels_checked} relationship(s) across {len(rels_members)} .rels part(s) resolve"
                 if not dangling_targets
                 else f"Missing targets: {dangling_targets}",
             )
@@ -175,53 +192,112 @@ def verify_docx(
         svg_media = sorted(n for n in names if n.startswith("word/media/") and n.lower().endswith(".svg"))
         metrics["svg_media_files"] = len(svg_media)
 
+        story_members = sorted(
+            m
+            for m in parsed
+            if m in ("word/document.xml", "word/footnotes.xml", "word/endnotes.xml")
+            or (m.startswith(("word/header", "word/footer")) and m.endswith(".xml"))
+        )
         if doc_root is not None:
-            drawings = doc_root.findall(".//w:drawing", NS)
-            svg_blips = doc_root.findall(f".//{{{ASVG_NS}}}svgBlip")
-            sect_prs = doc_root.findall(".//w:sectPr", NS)
-            metrics["drawings"] = len(drawings)
-            metrics["svg_blips"] = len(svg_blips)
-            metrics["sections"] = len(sect_prs)
+            metrics["sections"] = len(doc_root.findall(".//w:sectPr", NS))
 
-            missing_rids: list[str] = []
-            for el in doc_root.findall(f".//{{{A_NS}}}blip") + svg_blips:
+        ct_overrides: dict[str, str] = {}
+        ct_defaults: dict[str, str] = {}
+        if ct_root is not None:
+            for el in ct_root:
+                if el.tag == f"{{{CT_NS}}}Override" and el.get("PartName") and el.get("ContentType"):
+                    ct_overrides[el.get("PartName")] = el.get("ContentType", "").strip().lower()
+                elif el.tag == f"{{{CT_NS}}}Default" and el.get("Extension") and el.get("ContentType"):
+                    ct_defaults[el.get("Extension", "").strip().lower()] = el.get("ContentType", "").strip().lower()
+
+        def _eff_svg_ct(part_path: str) -> str:
+            ext_low = posixpath.splitext(part_path)[1].lstrip(".").lower()
+            return ct_overrides.get("/" + part_path) or ct_defaults.get(ext_low) or ""
+
+        total_drawings = 0
+        total_svg_blips_raw = 0
+        valid_svg_blips = 0
+        missing_rids: list[str] = []
+        referenced_svg_targets: set[str] = set()
+        invalid_svg_targets: list[str] = []
+
+        for story_member in story_members:
+            s_root = parsed[story_member]
+            story_rels_path = posixpath.join(
+                posixpath.dirname(story_member), "_rels", posixpath.basename(story_member) + ".rels"
+            )
+            s_rel_map = rels_by_member.get(story_rels_path, {})
+            story_drawings = s_root.findall(".//w:drawing", NS)
+            story_svg_blips = s_root.findall(f".//{{{ASVG_NS}}}svgBlip")
+            total_drawings += len(story_drawings)
+            total_svg_blips_raw += len(story_svg_blips)
+
+            for el in s_root.findall(f".//{{{A_NS}}}blip"):
                 rid = el.get(f"{{{R_NS}}}embed")
-                if rid and rid not in doc_rel_map:
-                    missing_rids.append(rid)
+                if rid and rid not in s_rel_map:
+                    missing_rids.append(f"{posixpath.basename(story_member)}:{rid}")
+
+            for el in story_svg_blips:
+                rid = el.get(f"{{{R_NS}}}embed")
+                if not rid or rid not in s_rel_map:
+                    missing_rids.append(f"{posixpath.basename(story_member)}:{rid or '<empty>'}")
+                    continue
+                target, mode = s_rel_map[rid]
+                if mode.lower() == "external":
+                    invalid_svg_targets.append(f"{posixpath.basename(story_member)}:{rid}->external({target})")
+                    continue
+                tpath, _, _ = target.partition("#")
+                resolved = _resolve_rel_target(story_rels_path, tpath)
+                if resolved not in names or not resolved.lower().endswith(".svg"):
+                    invalid_svg_targets.append(f"{posixpath.basename(story_member)}:{rid}->{resolved}")
+                else:
+                    referenced_svg_targets.add(resolved)
+                    if _eff_svg_ct(resolved) == "image/svg+xml":
+                        valid_svg_blips += 1
+
+        metrics["drawings"] = total_drawings
+        metrics["svg_blips"] = valid_svg_blips
+
+        if story_members:
             record(
                 "drawing_rids_valid",
                 not missing_rids,
-                f"All {len(drawings)} drawing(s) and {len(svg_blips)} SVG blip(s) have valid rIds"
+                f"All {total_drawings} drawing(s) and {total_svg_blips_raw} SVG blip(s) have valid rIds"
                 if not missing_rids
                 else f"Dangling image rIds: {missing_rids}",
             )
 
-            if svg_media or svg_blips:
-                has_svg_ct = False
-                if ct_root is not None:
-                    has_svg_ct = any(
-                        el.tag == f"{{{CT_NS}}}Default" and (el.get("Extension") or "").lower() == "svg"
-                        for el in ct_root
-                    )
+            if svg_media or total_svg_blips_raw:
+                bad_svg_cts: list[str] = []
+                for svg_part in sorted(referenced_svg_targets | set(svg_media)):
+                    eff_ct = _eff_svg_ct(svg_part)
+                    if eff_ct != "image/svg+xml":
+                        bad_svg_cts.append(f"{svg_part}:{eff_ct or '<missing>'}")
+
+                has_svg_ct = bool(referenced_svg_targets | set(svg_media)) and not bad_svg_cts
+                svg_ok = has_svg_ct and not invalid_svg_targets and referenced_svg_targets == set(svg_media)
                 record(
                     "svg_dual_track_consistent",
-                    has_svg_ct and len(svg_media) == len(svg_blips),
-                    f"svg_media={len(svg_media)}, svg_blips={len(svg_blips)}, svg_content_type={has_svg_ct}",
+                    svg_ok,
+                    f"svg_media={len(svg_media)}, svg_blips={valid_svg_blips}, "
+                    f"referenced_svgs={len(referenced_svg_targets)}, svg_content_type={has_svg_ct}"
+                    + (f", invalid={invalid_svg_targets}" if invalid_svg_targets else "")
+                    + (f", bad_ct={bad_svg_cts}" if bad_svg_cts else ""),
                 )
 
         if expect_svg is not None:
-            ok_svg = metrics["svg_blips"] == expect_svg and metrics["svg_media_files"] == expect_svg
+            ok_svg = metrics["svg_blips"] == expect_svg
             record(
                 "expect_svg_count",
                 ok_svg,
-                f"Expected {expect_svg} SVG(s); found blips={metrics['svg_blips']}, media={metrics['svg_media_files']}",
+                f"Expected {expect_svg} SVG blip(s); found blips={metrics['svg_blips']}, media={metrics['svg_media_files']}",
             )
         if min_svg is not None:
-            ok_min = metrics["svg_blips"] >= min_svg and metrics["svg_media_files"] >= min_svg
+            ok_min = metrics["svg_blips"] >= min_svg
             record(
                 "min_svg_count",
                 ok_min,
-                f"Expected >= {min_svg} SVG(s); found blips={metrics['svg_blips']}, media={metrics['svg_media_files']}",
+                f"Expected >= {min_svg} SVG blip(s); found blips={metrics['svg_blips']}, media={metrics['svg_media_files']}",
             )
 
         font_files = sorted(n for n in names if n.startswith("word/fonts/") and not n.endswith("/"))

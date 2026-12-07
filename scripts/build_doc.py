@@ -4,15 +4,20 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
-from typing import List, Tuple
+from typing import Any, Dict, List, Tuple
+from urllib.parse import unquote, urlparse
+from urllib.request import url2pathname
 
 from build_reference import build_reference_docx
 from nwp_paths import (
@@ -32,65 +37,152 @@ from shell_assembler import fill_template, prepend_cover_and_toc
 from style_spec import apply_style_overrides, parse_set_assignments
 from svg_embed import embed_svg_blips
 from template_extractor import (
+    allocate_unique_style_id,
     apply_overrides_to_reference_docx,
+    ensure_normal_indented_body_style,
     extract_template_pack,
     splice_frontmatter_from_template,
     strip_markdown_heading_numbers,
 )
 from word_export import export_via_word_silent
 
-IMG_MD_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)(\{[^}]*\})?")
+PANDOC_MD_FROM = "markdown+pipe_tables+table_captions+tex_math_dollars+raw_html"
+
+
+def _walk_pandoc_images(node: Any, out: list[str]) -> None:
+    """Collect Image destination strings in exact Pandoc AST document order."""
+    if isinstance(node, list):
+        for item in node:
+            _walk_pandoc_images(item, out)
+    elif isinstance(node, dict):
+        if node.get("t") == "Image":
+            c = node.get("c")
+            if isinstance(c, list) and len(c) >= 3 and isinstance(c[2], list) and c[2]:
+                out.append(str(c[2][0]))
+                return
+        for v in node.values():
+            _walk_pandoc_images(v, out)
+
+
+def _extract_pandoc_image_sources(md_path: Path) -> list[str]:
+    """Use Pandoc's own Markdown parser across both metadata and body blocks."""
+    out = subprocess.check_output(
+        [*find_pandoc_cmd(), str(md_path), f"--from={PANDOC_MD_FROM}", "--to=json"],
+        text=True,
+        encoding="utf-8",
+    )
+    ast = json.loads(out)
+    sources: list[str] = []
+    _walk_pandoc_images(ast.get("meta", {}), sources)
+    _walk_pandoc_images(ast.get("blocks", []), sources)
+    return sources
+
+
+def _resolve_local_image_path(raw_src: str, base_dir: Path) -> Path | None:
+    """Resolve a Markdown image destination to a local filesystem Path (returns None for remote/data URIs)."""
+    parsed = urlparse(raw_src)
+    scheme = parsed.scheme.lower()
+    if scheme in ("http", "https", "data"):
+        return None
+    if scheme == "file":
+        local_path = url2pathname(parsed.path)
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            local_path = f"//{parsed.netloc}{local_path}"
+        return Path(local_path).resolve()
+
+    cand_raw = Path(raw_src)
+    abs_p = cand_raw if cand_raw.is_absolute() else (base_dir / cand_raw).resolve()
+    if abs_p.exists():
+        return abs_p
+    cand_unq = Path(unquote(raw_src))
+    alt_p = cand_unq if cand_unq.is_absolute() else (base_dir / cand_unq).resolve()
+    return alt_p if alt_p.exists() else abs_p
+
+
+def _stamp_opaque_fallback_token(staged_img: Path, token: str) -> bytes:
+    """Inject an opaque non-path metadata marker into a staged PNG/JPEG fallback so vector assets never collide with raster-only or other SVG fallbacks."""
+    raw = staged_img.read_bytes()
+    payload = token.encode("ascii")
+    ext = staged_img.suffix.lower()
+    if ext == ".png" and raw.startswith(b"\x89PNG\r\n\x1a\n") and len(raw) >= 12 and raw[-8:-4] == b"IEND":
+        data = b"nwp_asset\x00" + payload
+        chunk = struct.pack(">I", len(data)) + b"tEXt" + data + struct.pack(">I", zlib.crc32(b"tEXt" + data) & 0xFFFFFFFF)
+        stamped = raw[:-12] + chunk + raw[-12:]
+        staged_img.write_bytes(stamped)
+        return stamped
+    if ext in (".jpg", ".jpeg") and raw.startswith(b"\xFF\xD8"):
+        seg_data = b"nwp_asset:" + payload
+        com = b"\xFF\xFE" + struct.pack(">H", len(seg_data) + 2) + seg_data
+        stamped = raw[:2] + com + raw[2:]
+        staged_img.write_bytes(stamped)
+        return stamped
+    return raw
+
+
+def _register_svg_hash(
+    staged_img: Path,
+    svg_path: Path,
+    svg_by_sha256: Dict[str, Path],
+    asset_seq: int,
+) -> None:
+    """Assign every vector-backed fallback a unique opaque metadata token and map its SHA-256 -> SVG path."""
+    stamped = _stamp_opaque_fallback_token(staged_img, f"nwp-vec-{asset_seq}")
+    digest = hashlib.sha256(stamped).hexdigest()
+    svg_by_sha256[digest] = svg_path.resolve()
 
 
 def _prepare_dual_track_markdown(
     input_md: Path, tmp_dir: Path
-) -> Tuple[Path, List[Path | None]]:
-    """Scan Markdown image references for `.svg` (or `.png` with a sibling `.svg`)."""
-    text = input_md.read_text(encoding="utf-8")
-    base_dir = input_md.parent
-    svg_list: List[Path | None] = []
+) -> Tuple[Path, Dict[str, Path], Path]:
+    """Parse real Markdown image nodes via Pandoc AST, validate local files, and map fallback SHA-256 -> SVG."""
+    staged_md = tmp_dir / f"staged{input_md.suffix or '.md'}"
+    staged_md.write_text(input_md.read_text(encoding="utf-8"), encoding="utf-8")
 
+    base_dir = input_md.parent
     media_dir = tmp_dir / "_media"
     media_dir.mkdir(parents=True, exist_ok=True)
+
+    sources = _extract_pandoc_image_sources(staged_md)
+    svg_by_sha256: Dict[str, Path] = {}
+    rewrite_map: dict[str, str] = {}
     img_counter = 0
 
-    def _replace(m: re.Match) -> str:
-        nonlocal img_counter
-        alt, raw_path, attrs = m.group(1), m.group(2), m.group(3) or ""
-        if raw_path.startswith(("http://", "https://", "data:")):
-            svg_list.append(None)
-            return m.group(0)
+    for raw_src in sources:
+        abs_p = _resolve_local_image_path(raw_src, base_dir)
+        if abs_p is None:
+            continue
 
-        p = Path(raw_path)
-        abs_p = p if p.is_absolute() else (base_dir / p).resolve()
+        if not abs_p.exists():
+            disp = unquote(raw_src)
+            raise FileNotFoundError(
+                f"Referenced local image not found in {input_md.name}: {disp!r} (resolved: {abs_p})"
+            )
+
         ext = abs_p.suffix.lower()
+        if ext == ".svg":
+            if raw_src not in rewrite_map:
+                img_counter += 1
+                local_png = media_dir / f"img_{img_counter}.png"
+                png_sib = abs_p.with_suffix(".png")
+                if png_sib.exists():
+                    shutil.copy2(png_sib, local_png)
+                else:
+                    rasterize_svg_to_png(abs_p, local_png, width_px=2400)
+                _register_svg_hash(local_png, abs_p, svg_by_sha256, img_counter)
+                rewrite_map[raw_src] = str(local_png)
+        elif ext in (".png", ".jpg", ".jpeg"):
+            if raw_src not in rewrite_map:
+                img_counter += 1
+                local_img = media_dir / f"img_{img_counter}{ext}"
+                shutil.copy2(abs_p, local_img)
+                svg_sib = abs_p.with_suffix(".svg")
+                if svg_sib.exists():
+                    _register_svg_hash(local_img, svg_sib, svg_by_sha256, img_counter)
+                rewrite_map[raw_src] = str(local_img)
 
-        if ext == ".svg" and abs_p.exists():
-            img_counter += 1
-            local_png = media_dir / f"img_{img_counter}.png"
-            png_sib = abs_p.with_suffix(".png")
-            if png_sib.exists():
-                shutil.copy2(png_sib, local_png)
-            else:
-                rasterize_svg_to_png(abs_p, local_png, width_px=2400)
-            svg_list.append(abs_p)
-            return f"![{alt}](_media/{local_png.name}){attrs}"
-
-        if ext in (".png", ".jpg", ".jpeg") and abs_p.exists():
-            img_counter += 1
-            local_img = media_dir / f"img_{img_counter}{ext}"
-            shutil.copy2(abs_p, local_img)
-            svg_sib = abs_p.with_suffix(".svg")
-            svg_list.append(svg_sib if svg_sib.exists() else None)
-            return f"![{alt}](_media/{local_img.name}){attrs}"
-
-        svg_list.append(None)
-        return m.group(0)
-
-    rewritten = IMG_MD_RE.sub(_replace, text)
-    staged_md = tmp_dir / f"staged{input_md.suffix or '.md'}"
-    staged_md.write_text(rewritten, encoding="utf-8")
-    return staged_md, svg_list
+    rewrite_json = tmp_dir / "_image_rewrite.json"
+    rewrite_json.write_text(json.dumps(rewrite_map, ensure_ascii=False, indent=2), encoding="utf-8")
+    return staged_md, svg_by_sha256, rewrite_json
 
 
 def _compile_with_quarto(
@@ -101,6 +193,7 @@ def _compile_with_quarto(
     resource_dir: Path,
     bibliography: Path | None = None,
     csl: Path | None = None,
+    image_rewrite_json: Path | None = None,
 ) -> None:
     quarto_bin = find_quarto()
     if not quarto_bin:
@@ -142,6 +235,8 @@ def _compile_with_quarto(
     ]
     env = dict(os.environ)
     env["QUARTO_PYTHON"] = sys.executable
+    if image_rewrite_json is not None:
+        env["NWP_IMAGE_REWRITE_JSON"] = str(image_rewrite_json)
     subprocess.run(cmd, check=True, cwd=str(qmd_src.parent), env=env)
     emitted = qmd_src.parent / raw_docx.name
     if emitted != raw_docx and emitted.exists():
@@ -160,12 +255,13 @@ def _compile_with_pandoc(
     resource_dir: Path,
     bibliography: Path | None = None,
     csl: Path | None = None,
+    image_rewrite_json: Path | None = None,
 ) -> None:
     path_sep = ";" if sys.platform == "win32" else ":"
     cmd = [
         *find_pandoc_cmd(),
         str(staged_md),
-        "--from=markdown+pipe_tables+table_captions+tex_math_dollars+raw_html",
+        f"--from={PANDOC_MD_FROM}",
         "--to=docx",
         f"--reference-doc={ref_docx}",
         f"--lua-filter={lua_filter}",
@@ -177,7 +273,10 @@ def _compile_with_pandoc(
         cmd.extend(["--citeproc", f"--bibliography={bibliography}"])
         if csl and csl.exists():
             cmd.append(f"--csl={csl}")
-    subprocess.run(cmd, check=True)
+    env = dict(os.environ)
+    if image_rewrite_json is not None:
+        env["NWP_IMAGE_REWRITE_JSON"] = str(image_rewrite_json)
+    subprocess.run(cmd, check=True, env=env)
 
 
 def _export_pdf_libreoffice(in_docx: Path, out_pdf: Path) -> None:
@@ -301,7 +400,18 @@ def build_document(
                 )
                 theme = apply_style_overrides(theme, raw_override_dict)
             eff_polish_mode = "template-strict" if polish_mode == "auto" else polish_mode
-            style_remap = tpl_profile.get("pandoc_style_remap") or None
+            style_remap = dict(tpl_profile.get("pandoc_style_remap") or {}) or None
+            nwp_normal_body_sid: str | None = None
+            if (
+                tpl_profile.get("style_map", {}).get("body") == "Normal"
+                and isinstance(raw_override_dict.get("body"), dict)
+                and any(k in raw_override_dict["body"] for k in ("first_line_chars", "first_line_indent"))
+            ):
+                # Allocate an unused Normal-based delta style ID without overwriting any existing template style
+                nwp_normal_body_sid = allocate_unique_style_id(ref_docx, "NwpBodyIndented")
+                style_remap = style_remap or {}
+                for k in ("BodyText", "FirstParagraph", "Compact"):
+                    style_remap[k] = nwp_normal_body_sid
         else:
             theme_path = theme_json if theme_json is not None else (THEMES_DIR / f"{theme_name}.json")
             if not theme_path.exists():
@@ -311,6 +421,7 @@ def build_document(
                 theme = apply_style_overrides(theme, raw_override_dict)
             eff_polish_mode = "full" if polish_mode == "auto" else polish_mode
             style_remap = None
+            nwp_normal_body_sid = None
             ref_docx = tmp / f"reference-{theme_name}.docx"
 
         typo = theme.setdefault("typography", {})
@@ -332,7 +443,7 @@ def build_document(
         if from_template is None:
             build_reference_docx(effective_theme_path, ref_docx)
 
-        staged_md, svg_list = _prepare_dual_track_markdown(input_md, tmp)
+        staged_md, svg_by_sha256, image_rewrite_json = _prepare_dual_track_markdown(input_md, tmp)
         if strip_md_heading_nums:
             staged_md.write_text(
                 strip_markdown_heading_numbers(staged_md.read_text(encoding="utf-8")),
@@ -341,11 +452,25 @@ def build_document(
 
         if resolved_compiler == "quarto":
             _compile_with_quarto(
-                staged_md, ref_docx, SEMANTIC_LUA_FILTER, raw_docx, input_md.parent, bibliography, csl
+                staged_md,
+                ref_docx,
+                SEMANTIC_LUA_FILTER,
+                raw_docx,
+                input_md.parent,
+                bibliography,
+                csl,
+                image_rewrite_json=image_rewrite_json,
             )
         else:
             _compile_with_pandoc(
-                staged_md, ref_docx, SEMANTIC_LUA_FILTER, raw_docx, input_md.parent, bibliography, csl
+                staged_md,
+                ref_docx,
+                SEMANTIC_LUA_FILTER,
+                raw_docx,
+                input_md.parent,
+                bibliography,
+                csl,
+                image_rewrite_json=image_rewrite_json,
             )
 
         polish_docx(
@@ -356,7 +481,10 @@ def build_document(
             style_remap=style_remap,
         )
 
-        svg_count = embed_svg_blips(out_docx, svg_list)
+        if nwp_normal_body_sid is not None:
+            ensure_normal_indented_body_style(out_docx, raw_override_dict["body"], theme, style_id=nwp_normal_body_sid)
+
+        svg_count = embed_svg_blips(out_docx, svg_by_sha256=svg_by_sha256)
         if svg_count > 0:
             print(f"[OK] Embedded {svg_count} native vector SVG blip(s) alongside PNG fallback")
 

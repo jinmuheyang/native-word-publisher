@@ -69,8 +69,8 @@ Route by `kind`:
 When refining an existing `.docx` or fixing layout flaws spotted during visual review, read [references/surgical-editing.md](./references/surgical-editing.md):
 
 ```bash
-<skill_dir>/scripts/nwp inspect <doc.docx>
-<skill_dir>/scripts/nwp patch <doc.docx> --ops <ops.json> --out <patched.docx>
+<skill_dir>/scripts/nwp inspect <doc.docx> [--audit]
+<skill_dir>/scripts/nwp patch <doc.docx> --ops <ops.json> [--dry-run] --out <patched.docx>
 ```
 
 ### Branch 4: Harmonized Vector Figures (`asvg:svgBlip`)

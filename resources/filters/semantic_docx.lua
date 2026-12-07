@@ -41,6 +41,30 @@ local function encode_attrs(tbl)
   return table.concat(parts, ";")
 end
 
+local IMAGE_REWRITE_MAP = nil
+do
+  local map_path = os.getenv("NWP_IMAGE_REWRITE_JSON")
+  if map_path and map_path ~= "" then
+    local f = io.open(map_path, "r")
+    if f then
+      local raw = f:read("*a")
+      f:close()
+      local ok, decoded = pcall(pandoc.json.decode, raw)
+      if ok and type(decoded) == "table" then
+        IMAGE_REWRITE_MAP = decoded
+      end
+    end
+  end
+end
+
+function Image(el)
+  if IMAGE_REWRITE_MAP and IMAGE_REWRITE_MAP[el.src] then
+    el.src = IMAGE_REWRITE_MAP[el.src]
+    return el
+  end
+  return nil
+end
+
 function RawInline(el)
   if el.format == "html" and el.text:match("^%s*<br%s*/?>%s*$") then
     return pandoc.LineBreak()
