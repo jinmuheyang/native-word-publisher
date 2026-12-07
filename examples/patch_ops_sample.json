@@ -1,0 +1,28 @@
+[
+  {
+    "op": "insert_page_break",
+    "target": {"heading": "二、"},
+    "position": "before"
+  },
+  {
+    "op": "style_paragraph",
+    "target": {"match": "日期："},
+    "align": "right",
+    "first_line_chars": 0,
+    "bold": true
+  },
+  {
+    "op": "style_table",
+    "target": {"table": 0},
+    "style": "grid",
+    "widths": [25, 50, 25],
+    "cells": [
+      {"row": 0, "col": "*", "bg": "#F3F4F6", "bold": true}
+    ]
+  },
+  {
+    "op": "resize_image",
+    "target": {"image": 0},
+    "width": "85%"
+  }
+]

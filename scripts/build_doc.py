@@ -1,0 +1,477 @@
+#!/usr/bin/env python3
+"""Cross-platform Native Word (.docx) Publishing Pipeline."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import List, Tuple
+
+from build_reference import build_reference_docx
+from nwp_paths import (
+    SEMANTIC_LUA_FILTER,
+    THEMES_DIR,
+    find_pandoc_cmd,
+    find_pdftoppm,
+    find_quarto,
+    find_soffice,
+    list_theme_names,
+    rasterize_svg_to_png,
+    render_pdf_previews,
+    resolve_pdf_engine,
+)
+from polish_docx import polish_docx
+from shell_assembler import fill_template, prepend_cover_and_toc
+from style_spec import apply_style_overrides, parse_set_assignments
+from svg_embed import embed_svg_blips
+from template_extractor import (
+    apply_overrides_to_reference_docx,
+    extract_template_pack,
+    splice_frontmatter_from_template,
+    strip_markdown_heading_numbers,
+)
+from word_export import export_via_word_silent
+
+IMG_MD_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)(\{[^}]*\})?")
+
+
+def _prepare_dual_track_markdown(
+    input_md: Path, tmp_dir: Path
+) -> Tuple[Path, List[Path | None]]:
+    """Scan Markdown image references for `.svg` (or `.png` with a sibling `.svg`)."""
+    text = input_md.read_text(encoding="utf-8")
+    base_dir = input_md.parent
+    svg_list: List[Path | None] = []
+
+    media_dir = tmp_dir / "_media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    img_counter = 0
+
+    def _replace(m: re.Match) -> str:
+        nonlocal img_counter
+        alt, raw_path, attrs = m.group(1), m.group(2), m.group(3) or ""
+        if raw_path.startswith(("http://", "https://", "data:")):
+            svg_list.append(None)
+            return m.group(0)
+
+        p = Path(raw_path)
+        abs_p = p if p.is_absolute() else (base_dir / p).resolve()
+        ext = abs_p.suffix.lower()
+
+        if ext == ".svg" and abs_p.exists():
+            img_counter += 1
+            local_png = media_dir / f"img_{img_counter}.png"
+            png_sib = abs_p.with_suffix(".png")
+            if png_sib.exists():
+                shutil.copy2(png_sib, local_png)
+            else:
+                rasterize_svg_to_png(abs_p, local_png, width_px=2400)
+            svg_list.append(abs_p)
+            return f"![{alt}](_media/{local_png.name}){attrs}"
+
+        if ext in (".png", ".jpg", ".jpeg") and abs_p.exists():
+            img_counter += 1
+            local_img = media_dir / f"img_{img_counter}{ext}"
+            shutil.copy2(abs_p, local_img)
+            svg_sib = abs_p.with_suffix(".svg")
+            svg_list.append(svg_sib if svg_sib.exists() else None)
+            return f"![{alt}](_media/{local_img.name}){attrs}"
+
+        svg_list.append(None)
+        return m.group(0)
+
+    rewritten = IMG_MD_RE.sub(_replace, text)
+    staged_md = tmp_dir / f"staged{input_md.suffix or '.md'}"
+    staged_md.write_text(rewritten, encoding="utf-8")
+    return staged_md, svg_list
+
+
+def _compile_with_quarto(
+    staged_md: Path,
+    ref_docx: Path,
+    lua_filter: Path,
+    raw_docx: Path,
+    resource_dir: Path,
+    bibliography: Path | None = None,
+    csl: Path | None = None,
+) -> None:
+    quarto_bin = find_quarto()
+    if not quarto_bin:
+        raise RuntimeError("Quarto CLI not found. Install Quarto or pass --compiler pandoc.")
+
+    qmd_src = staged_md.with_suffix(".qmd")
+    body_text = staged_md.read_text(encoding="utf-8")
+
+    meta_cfg: dict = {
+        "format": {
+            "docx": {
+                "reference-doc": str(ref_docx),
+                "fig-align": "center",
+            }
+        },
+        "filters": [str(lua_filter)],
+    }
+    if not body_text.lstrip().startswith("---"):
+        meta_cfg["from"] = "markdown+pipe_tables+table_captions+tex_math_dollars+raw_html"
+    if bibliography and bibliography.exists():
+        meta_cfg["bibliography"] = str(bibliography)
+    if csl and csl.exists():
+        meta_cfg["csl"] = str(csl)
+
+    meta_file = staged_md.parent / "_pipeline_meta.json"
+    meta_file.write_text(json.dumps(meta_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    qmd_src.write_text(body_text, encoding="utf-8")
+
+    cmd = [
+        quarto_bin,
+        "render",
+        qmd_src.name,
+        "--to",
+        "docx",
+        "--output",
+        raw_docx.name,
+        "--metadata-file",
+        str(meta_file),
+    ]
+    env = dict(os.environ)
+    env["QUARTO_PYTHON"] = sys.executable
+    subprocess.run(cmd, check=True, cwd=str(qmd_src.parent), env=env)
+    emitted = qmd_src.parent / raw_docx.name
+    if emitted != raw_docx and emitted.exists():
+        shutil.copy2(emitted, raw_docx)
+    elif not raw_docx.exists():
+        alt = qmd_src.parent / f"{qmd_src.stem}.docx"
+        if alt.exists():
+            shutil.copy2(alt, raw_docx)
+
+
+def _compile_with_pandoc(
+    staged_md: Path,
+    ref_docx: Path,
+    lua_filter: Path,
+    raw_docx: Path,
+    resource_dir: Path,
+    bibliography: Path | None = None,
+    csl: Path | None = None,
+) -> None:
+    path_sep = ";" if sys.platform == "win32" else ":"
+    cmd = [
+        *find_pandoc_cmd(),
+        str(staged_md),
+        "--from=markdown+pipe_tables+table_captions+tex_math_dollars+raw_html",
+        "--to=docx",
+        f"--reference-doc={ref_docx}",
+        f"--lua-filter={lua_filter}",
+        f"--resource-path={resource_dir}{path_sep}{staged_md.parent}",
+        "-o",
+        str(raw_docx),
+    ]
+    if bibliography and bibliography.exists():
+        cmd.extend(["--citeproc", f"--bibliography={bibliography}"])
+        if csl and csl.exists():
+            cmd.append(f"--csl={csl}")
+    subprocess.run(cmd, check=True)
+
+
+def _export_pdf_libreoffice(in_docx: Path, out_pdf: Path) -> None:
+    soffice = find_soffice()
+    if not soffice:
+        raise RuntimeError("LibreOffice (soffice) not found on PATH.")
+    out_pdf.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as lo_tmp:
+        profile_uri = Path(lo_tmp).resolve().as_uri()
+        subprocess.run(
+            [
+                soffice,
+                f"-env:UserInstallation={profile_uri}",
+                "--headless",
+                "--nologo",
+                "--nofirststartwizard",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                str(out_pdf.parent),
+                str(in_docx),
+            ],
+            check=True,
+        )
+    generated = out_pdf.parent / (in_docx.stem + ".pdf")
+    if generated != out_pdf and generated.exists():
+        generated.replace(out_pdf)
+
+
+def _maybe_export_and_preview(
+    out_docx: Path,
+    out_pdf: Path | None,
+    embed_fonts: bool,
+    pdf_engine: str,
+    preview_dir: Path | None,
+    stage_dir: Path | None = None,
+) -> None:
+    if out_pdf is not None or embed_fonts:
+        engine = resolve_pdf_engine(pdf_engine)
+        if engine == "word":
+            res = export_via_word_silent(
+                in_docx=out_docx,
+                out_pdf=out_pdf,
+                embed_fonts_out_docx=out_docx if embed_fonts else None,
+                stage_root=stage_dir,
+            )
+            print(f"[OK] Silent Word export: {res}")
+        else:
+            if embed_fonts:
+                raise RuntimeError("--embed-fonts requires --pdf-engine word (Microsoft Word on macOS).")
+            if out_pdf is not None:
+                _export_pdf_libreoffice(out_docx, out_pdf)
+                print(f"[OK] PDF exported (libreoffice): {out_pdf}")
+
+    if preview_dir is not None and out_pdf is not None and out_pdf.exists():
+        pages = render_pdf_previews(out_pdf, preview_dir)
+        print(f"[OK] Rendered {len(pages)} preview page(s) in: {preview_dir}")
+
+
+def build_document(
+    input_md: Path,
+    theme_name: str,
+    out_docx: Path,
+    out_pdf: Path | None = None,
+    preview_dir: Path | None = None,
+    compiler: str = "auto",
+    embed_fonts: bool = False,
+    cover_json: Path | None = None,
+    include_toc: bool = True,
+    bibliography: Path | None = None,
+    csl: Path | None = None,
+    pdf_engine: str = "auto",
+    theme_json: Path | None = None,
+    subtitle: str | None = None,
+    kicker: str | None = None,
+    header_left: str | None = None,
+    header_right: str | None = None,
+    no_indent: bool = False,
+    stage_dir: Path | None = None,
+    style_override: Path | None = None,
+    set_overrides: list[str] | None = None,
+    from_template: Path | None = None,
+    polish_mode: str = "auto",
+    keep_frontmatter: bool = False,
+    frontmatter_map: Path | None = None,
+    strip_md_heading_nums: bool = False,
+) -> None:
+    raw_override_dict: dict = {}
+    if style_override is not None:
+        raw_override_dict.update(json.loads(style_override.read_text(encoding="utf-8")))
+    if set_overrides:
+        from style_spec import _deep_merge_raw
+
+        _deep_merge_raw(raw_override_dict, parse_set_assignments(set_overrides))
+
+    resolved_compiler = compiler
+    if resolved_compiler == "auto":
+        resolved_compiler = "quarto" if find_quarto() else "pandoc"
+
+    out_docx.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        raw_docx = tmp / "raw.docx"
+        tpl_profile: dict | None = None
+
+        if from_template is not None:
+            if from_template.is_dir() and (from_template / "template_profile.json").exists():
+                tpl_profile = json.loads((from_template / "template_profile.json").read_text(encoding="utf-8"))
+                ref_docx = tmp / "reference_from_template.docx"
+                shutil.copy2(Path(tpl_profile["reference_docx"]), ref_docx)
+            else:
+                pack_dir = tmp / "tpl_pack"
+                tpl_profile = extract_template_pack(from_template, pack_dir)
+                ref_docx = Path(tpl_profile["reference_docx"])
+
+            theme = json.loads(Path(tpl_profile["derived_theme_json"]).read_text(encoding="utf-8"))
+            if raw_override_dict:
+                apply_overrides_to_reference_docx(
+                    ref_docx, raw_override_dict, theme, tpl_profile.get("style_map", {})
+                )
+                theme = apply_style_overrides(theme, raw_override_dict)
+            eff_polish_mode = "template-strict" if polish_mode == "auto" else polish_mode
+            style_remap = tpl_profile.get("pandoc_style_remap") or None
+        else:
+            theme_path = theme_json if theme_json is not None else (THEMES_DIR / f"{theme_name}.json")
+            if not theme_path.exists():
+                raise FileNotFoundError(f"Unknown theme: {theme_path}")
+            theme = json.loads(theme_path.read_text(encoding="utf-8"))
+            if raw_override_dict:
+                theme = apply_style_overrides(theme, raw_override_dict)
+            eff_polish_mode = "full" if polish_mode == "auto" else polish_mode
+            style_remap = None
+            ref_docx = tmp / f"reference-{theme_name}.docx"
+
+        typo = theme.setdefault("typography", {})
+        if subtitle is not None:
+            typo["subtitle_text"] = subtitle
+        if kicker is not None:
+            typo["kicker_text"] = kicker
+        if header_left is not None:
+            typo["header_left"] = header_left
+        if header_right is not None:
+            typo["header_right"] = header_right
+        if no_indent:
+            typo["first_line_chars"] = 0
+            typo["first_line_indent_dxa"] = 0
+
+        effective_theme_path = tmp / "effective_theme.json"
+        effective_theme_path.write_text(json.dumps(theme, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        if from_template is None:
+            build_reference_docx(effective_theme_path, ref_docx)
+
+        staged_md, svg_list = _prepare_dual_track_markdown(input_md, tmp)
+        if strip_md_heading_nums:
+            staged_md.write_text(
+                strip_markdown_heading_numbers(staged_md.read_text(encoding="utf-8")),
+                encoding="utf-8",
+            )
+
+        if resolved_compiler == "quarto":
+            _compile_with_quarto(
+                staged_md, ref_docx, SEMANTIC_LUA_FILTER, raw_docx, input_md.parent, bibliography, csl
+            )
+        else:
+            _compile_with_pandoc(
+                staged_md, ref_docx, SEMANTIC_LUA_FILTER, raw_docx, input_md.parent, bibliography, csl
+            )
+
+        polish_docx(
+            raw_docx,
+            effective_theme_path,
+            out_docx,
+            polish_mode=eff_polish_mode,
+            style_remap=style_remap,
+        )
+
+        svg_count = embed_svg_blips(out_docx, svg_list)
+        if svg_count > 0:
+            print(f"[OK] Embedded {svg_count} native vector SVG blip(s) alongside PNG fallback")
+
+        if keep_frontmatter and tpl_profile is not None and tpl_profile.get("has_frontmatter"):
+            fm_repl = json.loads(frontmatter_map.read_text(encoding="utf-8")) if frontmatter_map else None
+            spliced_docx = tmp / "spliced.docx"
+            n_nodes = splice_frontmatter_from_template(
+                Path(tpl_profile["source_template_docx"]),
+                out_docx,
+                spliced_docx,
+                replacements=fm_repl,
+            )
+            shutil.copy2(spliced_docx, out_docx)
+            print(f"[OK] Preserved template front-matter ({n_nodes} node(s)) ahead of body")
+        elif cover_json is not None and cover_json.exists():
+            cover_meta = json.loads(cover_json.read_text(encoding="utf-8"))
+            shelled = tmp / "shelled.docx"
+            prepend_cover_and_toc(out_docx, theme, cover_meta, shelled, include_toc=include_toc)
+            shutil.copy2(shelled, out_docx)
+            print(f"[OK] Prepended Cover Page & {'Auto-TOC' if include_toc else 'No-TOC'} shell")
+
+        print(f"[OK] Native Word generated ({resolved_compiler}, mode={eff_polish_mode}): {out_docx}")
+
+    _maybe_export_and_preview(
+        out_docx=out_docx,
+        out_pdf=out_pdf,
+        embed_fonts=embed_fonts,
+        pdf_engine=pdf_engine,
+        preview_dir=preview_dir,
+        stage_dir=stage_dir,
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    themes = list_theme_names()
+    ap = argparse.ArgumentParser(description="Cross-platform native Word (.docx) publishing pipeline.")
+    ap.add_argument("input_md", type=Path, nargs="?", help="Input Markdown (.md) or Quarto (.qmd) document.")
+    ap.add_argument("--theme", choices=themes, default="journal_pro")
+    ap.add_argument("--theme-json", type=Path, default=None, help="Optional full theme JSON path (overrides --theme).")
+    ap.add_argument("--style-override", type=Path, default=None, help="Sparse human-friendly style override JSON deep-merged onto base theme.")
+    ap.add_argument("--set", dest="set_overrides", action="append", default=[], help="Repeatable key=value style override (e.g. --set body.size=小四 --set body.line_spacing=exact:22pt).")
+    ap.add_argument("--from-template", type=Path, default=None, help="User .docx/.dotx template or extracted template pack directory.")
+    ap.add_argument("--polish-mode", choices=["auto", "full", "template-strict", "template-enhanced"], default="auto")
+    ap.add_argument("--keep-frontmatter", action="store_true", help="Preserve cover/front-matter sections from --from-template.")
+    ap.add_argument("--frontmatter-map", type=Path, default=None, help="JSON map of text replacements applied inside preserved front-matter.")
+    ap.add_argument("--strip-md-heading-nums", action="store_true", help="Strip literal numbers from Markdown headings when template auto-numbers headings.")
+    ap.add_argument("--subtitle", type=str, default=None, help="Document subtitle shown below H1 masthead.")
+    ap.add_argument("--kicker", type=str, default=None, help="Uppercase kicker line above H1 (editorial/oxbridge/modern).")
+    ap.add_argument("--header-left", type=str, default=None, help="Running header left text (pages 2+).")
+    ap.add_argument("--header-right", type=str, default=None, help="Running header right text (pages 2+).")
+    ap.add_argument("--no-indent", action="store_true", help="Disable Chinese 2-char first-line indent.")
+    ap.add_argument("--compiler", choices=["auto", "quarto", "pandoc"], default="auto")
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--pdf", type=Path, default=None)
+    ap.add_argument("--preview-dir", type=Path, default=None)
+    ap.add_argument("--embed-fonts", action="store_true", help="Embed subsetted TrueType fonts inside .docx via MS Word (macOS).")
+    ap.add_argument("--cover-json", type=Path, default=None, help="Optional JSON to prepend Cover Page + Auto-TOC shell.")
+    ap.add_argument("--no-toc", action="store_true", help="Omit Auto-TOC page when --cover-json is used.")
+    ap.add_argument("--bibliography", type=Path, default=None)
+    ap.add_argument("--csl", type=Path, default=None)
+    ap.add_argument("--pdf-engine", choices=["auto", "word", "libreoffice"], default="auto")
+    ap.add_argument("--stage-dir", type=Path, default=None, help="Custom fixed staging directory for MS Word export.")
+    # Fixed-structure Word template via docxtpl
+    ap.add_argument("--template-docx", type=Path, default=None, help="Fixed Jinja2 .docx template (docxtpl mode).")
+    ap.add_argument("--data-json", type=Path, default=None, help="JSON context for --template-docx.")
+    args = ap.parse_args(argv)
+
+    if args.template_docx is not None:
+        if args.data_json is None:
+            ap.error("--data-json is required when using --template-docx")
+        out_docx = args.out.resolve()
+        fill_template(args.template_docx.resolve(), args.data_json.resolve(), out_docx)
+        print(f"[OK] Filled docxtpl template: {out_docx}")
+        _maybe_export_and_preview(
+            out_docx=out_docx,
+            out_pdf=args.pdf.resolve() if args.pdf else None,
+            embed_fonts=args.embed_fonts,
+            pdf_engine=args.pdf_engine,
+            preview_dir=args.preview_dir.resolve() if args.preview_dir else None,
+            stage_dir=args.stage_dir.resolve() if args.stage_dir else None,
+        )
+        return
+
+    if args.input_md is None:
+        ap.error("Provide input_md (.md/.qmd) or --template-docx")
+
+    build_document(
+        input_md=args.input_md.resolve(),
+        theme_name=args.theme,
+        out_docx=args.out.resolve(),
+        out_pdf=args.pdf.resolve() if args.pdf else None,
+        preview_dir=args.preview_dir.resolve() if args.preview_dir else None,
+        compiler=args.compiler,
+        embed_fonts=args.embed_fonts,
+        cover_json=args.cover_json.resolve() if args.cover_json else None,
+        include_toc=not args.no_toc,
+        bibliography=args.bibliography.resolve() if args.bibliography else None,
+        csl=args.csl.resolve() if args.csl else None,
+        pdf_engine=args.pdf_engine,
+        theme_json=args.theme_json.resolve() if args.theme_json else None,
+        subtitle=args.subtitle,
+        kicker=args.kicker,
+        header_left=args.header_left,
+        header_right=args.header_right,
+        no_indent=args.no_indent,
+        stage_dir=args.stage_dir.resolve() if args.stage_dir else None,
+        style_override=args.style_override.resolve() if args.style_override else None,
+        set_overrides=args.set_overrides,
+        from_template=args.from_template.resolve() if args.from_template else None,
+        polish_mode=args.polish_mode,
+        keep_frontmatter=args.keep_frontmatter,
+        frontmatter_map=args.frontmatter_map.resolve() if args.frontmatter_map else None,
+        strip_md_heading_nums=args.strip_md_heading_nums,
+    )
+
+
+if __name__ == "__main__":
+    main()

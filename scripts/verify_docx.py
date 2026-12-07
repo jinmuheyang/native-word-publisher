@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Automated package integrity verification and visual preview rendering for .docx deliverables."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import posixpath
+import sys
+import zipfile
+from pathlib import Path
+from typing import Any
+import xml.etree.ElementTree as ET
+
+from nwp_paths import render_pdf_previews
+from ooxml_utils import A_NS, CT_NS, NS, R_NS, REL_NS, W_NS, qn
+
+ASVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
+
+REQUIRED_PARTS = (
+    "[Content_Types].xml",
+    "word/document.xml",
+    "word/styles.xml",
+    "word/settings.xml",
+    "word/_rels/document.xml.rels",
+)
+
+
+def _resolve_rel_target(rels_member: str, target: str) -> str:
+    """Resolve an internal OOXML relationship target relative to its source part."""
+    if target.startswith("/"):
+        return target.lstrip("/")
+    rels_dir = posixpath.dirname(rels_member)
+    base_dir = posixpath.dirname(rels_dir) if posixpath.basename(rels_dir) == "_rels" else rels_dir
+    return posixpath.normpath(posixpath.join(base_dir, target))
+
+
+def verify_docx(
+    docx_path: Path,
+    *,
+    expect_svg: int | None = None,
+    min_svg: int | None = None,
+    expect_fonts: bool = False,
+    pdf_path: Path | None = None,
+    preview_dir: Path | None = None,
+    dpi: int = 140,
+) -> dict[str, Any]:
+    """Inspect OOXML package integrity, sentinel cleanliness, dual-track SVGs, and embedded fonts."""
+    checks: list[dict[str, Any]] = []
+    metrics: dict[str, Any] = {
+        "docx": str(docx_path),
+        "docx_bytes": 0,
+        "xml_parts_checked": 0,
+        "sections": 0,
+        "drawings": 0,
+        "svg_media_files": 0,
+        "svg_blips": 0,
+        "embedded_font_files": 0,
+        "embed_truetype_flag": False,
+        "pdf": str(pdf_path) if pdf_path else None,
+        "preview_pages": [],
+    }
+
+    def record(name: str, ok: bool, detail: str) -> None:
+        checks.append({"name": name, "ok": ok, "detail": detail})
+
+    if not docx_path.exists():
+        record("file_exists", False, f"File not found: {docx_path}")
+        return {"ok": False, "metrics": metrics, "checks": checks}
+
+    metrics["docx_bytes"] = docx_path.stat().st_size
+    if metrics["docx_bytes"] == 0:
+        record("file_nonempty", False, "DOCX file is 0 bytes")
+        return {"ok": False, "metrics": metrics, "checks": checks}
+
+    try:
+        zf = zipfile.ZipFile(docx_path, "r")
+    except zipfile.BadZipFile as exc:
+        record("zip_valid", False, f"Invalid ZIP archive: {exc}")
+        return {"ok": False, "metrics": metrics, "checks": checks}
+
+    with zf:
+        bad_member = zf.testzip()
+        record(
+            "zip_crc",
+            bad_member is None,
+            "All archive members passed CRC" if bad_member is None else f"Corrupted member: {bad_member}",
+        )
+
+        names = set(zf.namelist())
+        missing_parts = [p for p in REQUIRED_PARTS if p not in names]
+        record(
+            "required_parts",
+            not missing_parts,
+            "All required OOXML parts present" if not missing_parts else f"Missing: {missing_parts}",
+        )
+
+        xml_errors: list[str] = []
+        parsed: dict[str, ET.Element] = {}
+        for member in sorted(names):
+            if member.endswith((".xml", ".rels")):
+                try:
+                    parsed[member] = ET.fromstring(zf.read(member))
+                except ET.ParseError as exc:
+                    xml_errors.append(f"{member}: {exc}")
+        metrics["xml_parts_checked"] = len(parsed)
+        record(
+            "xml_well_formed",
+            not xml_errors,
+            f"Parsed {len(parsed)} XML/rels parts cleanly" if not xml_errors else "; ".join(xml_errors),
+        )
+
+        if "word/document.xml" in names:
+            doc_text = zf.read("word/document.xml").decode("utf-8", errors="replace")
+            has_sentinel = ("@@CALLOUT" in doc_text) or ("@@NWP_" in doc_text)
+            record(
+                "no_sentinels",
+                not has_sentinel,
+                "Zero @@CALLOUT / @@NWP_ sentinels"
+                if not has_sentinel
+                else "Residual @@CALLOUT or @@NWP_ sentinel found in document.xml",
+            )
+
+        doc_root = parsed.get("word/document.xml")
+        rels_root = parsed.get("word/_rels/document.xml.rels")
+        settings_root = parsed.get("word/settings.xml")
+        ct_root = parsed.get("[Content_Types].xml")
+
+        if settings_root is not None:
+            uf_nodes = settings_root.findall(f".//{{{W_NS}}}updateFields")
+            record(
+                "no_update_fields_prompt",
+                len(uf_nodes) == 0,
+                "Zero w:updateFields nodes" if not uf_nodes else f"Found {len(uf_nodes)} w:updateFields node(s)",
+            )
+            metrics["embed_truetype_flag"] = settings_root.find(f".//{{{W_NS}}}embedTrueTypeFonts") is not None
+
+        dirty_attr = qn("w:dirty")
+        dirty_hits: list[str] = []
+        for member, root_el in parsed.items():
+            if member == "word/document.xml" or (
+                member.startswith(("word/header", "word/footer")) and member.endswith(".xml")
+            ):
+                for fld in root_el.findall(f".//{{{W_NS}}}fldChar"):
+                    if (fld.get(dirty_attr) or "").lower() in ("true", "1"):
+                        dirty_hits.append(member)
+        record(
+            "no_dirty_fields",
+            not dirty_hits,
+            "Zero w:fldChar[@w:dirty] triggers"
+            if not dirty_hits
+            else f"Found {len(dirty_hits)} dirty field trigger(s) in {sorted(set(dirty_hits))}",
+        )
+
+        doc_rel_map: dict[str, tuple[str, str]] = {}
+        dangling_targets: list[str] = []
+        if rels_root is not None:
+            for rel in rels_root.findall(f"{{{REL_NS}}}Relationship"):
+                rid = rel.get("Id", "")
+                target = rel.get("Target", "")
+                mode = rel.get("TargetMode", "")
+                doc_rel_map[rid] = (target, mode)
+                if mode.lower() != "external" and target:
+                    resolved = _resolve_rel_target("word/_rels/document.xml.rels", target)
+                    if resolved not in names:
+                        dangling_targets.append(f"{rid}->{resolved}")
+            record(
+                "rels_targets_exist",
+                not dangling_targets,
+                f"All {len(doc_rel_map)} document relationships resolve"
+                if not dangling_targets
+                else f"Missing targets: {dangling_targets}",
+            )
+
+        svg_media = sorted(n for n in names if n.startswith("word/media/") and n.lower().endswith(".svg"))
+        metrics["svg_media_files"] = len(svg_media)
+
+        if doc_root is not None:
+            drawings = doc_root.findall(".//w:drawing", NS)
+            svg_blips = doc_root.findall(f".//{{{ASVG_NS}}}svgBlip")
+            sect_prs = doc_root.findall(".//w:sectPr", NS)
+            metrics["drawings"] = len(drawings)
+            metrics["svg_blips"] = len(svg_blips)
+            metrics["sections"] = len(sect_prs)
+
+            missing_rids: list[str] = []
+            for el in doc_root.findall(f".//{{{A_NS}}}blip") + svg_blips:
+                rid = el.get(f"{{{R_NS}}}embed")
+                if rid and rid not in doc_rel_map:
+                    missing_rids.append(rid)
+            record(
+                "drawing_rids_valid",
+                not missing_rids,
+                f"All {len(drawings)} drawing(s) and {len(svg_blips)} SVG blip(s) have valid rIds"
+                if not missing_rids
+                else f"Dangling image rIds: {missing_rids}",
+            )
+
+            if svg_media or svg_blips:
+                has_svg_ct = False
+                if ct_root is not None:
+                    has_svg_ct = any(
+                        el.tag == f"{{{CT_NS}}}Default" and (el.get("Extension") or "").lower() == "svg"
+                        for el in ct_root
+                    )
+                record(
+                    "svg_dual_track_consistent",
+                    has_svg_ct and len(svg_media) == len(svg_blips),
+                    f"svg_media={len(svg_media)}, svg_blips={len(svg_blips)}, svg_content_type={has_svg_ct}",
+                )
+
+        if expect_svg is not None:
+            ok_svg = metrics["svg_blips"] == expect_svg and metrics["svg_media_files"] == expect_svg
+            record(
+                "expect_svg_count",
+                ok_svg,
+                f"Expected {expect_svg} SVG(s); found blips={metrics['svg_blips']}, media={metrics['svg_media_files']}",
+            )
+        if min_svg is not None:
+            ok_min = metrics["svg_blips"] >= min_svg and metrics["svg_media_files"] >= min_svg
+            record(
+                "min_svg_count",
+                ok_min,
+                f"Expected >= {min_svg} SVG(s); found blips={metrics['svg_blips']}, media={metrics['svg_media_files']}",
+            )
+
+        font_files = sorted(n for n in names if n.startswith("word/fonts/") and not n.endswith("/"))
+        metrics["embedded_font_files"] = len(font_files)
+        if expect_fonts:
+            ok_fonts = len(font_files) > 0 and metrics["embed_truetype_flag"]
+            record(
+                "embedded_fonts",
+                ok_fonts,
+                f"font_files={len(font_files)}, embedTrueTypeFonts={metrics['embed_truetype_flag']}",
+            )
+
+    if pdf_path is not None:
+        if not pdf_path.exists():
+            record("pdf_exists", False, f"PDF not found: {pdf_path}")
+        else:
+            head = pdf_path.read_bytes()[:8]
+            pdf_ok = head.startswith(b"%PDF-") and pdf_path.stat().st_size > 100
+            record(
+                "pdf_valid",
+                pdf_ok,
+                f"PDF ready ({pdf_path.stat().st_size // 1024} KB)"
+                if pdf_ok
+                else f"Invalid or empty PDF: {pdf_path}",
+            )
+            if pdf_ok and preview_dir is not None:
+                pages = render_pdf_previews(pdf_path, preview_dir, dpi=dpi)
+                metrics["preview_pages"] = [str(p) for p in pages]
+                record("preview_rendered", len(pages) > 0, f"Rendered {len(pages)} PNG page(s) into {preview_dir}")
+    elif preview_dir is not None:
+        record("preview_rendered", False, "--preview-dir requires --pdf <path>")
+
+    overall_ok = all(c["ok"] for c in checks)
+    return {"ok": overall_ok, "metrics": metrics, "checks": checks}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Verify .docx package integrity and optionally render PDF page previews.")
+    ap.add_argument("docx", type=Path, help="Path to generated .docx file.")
+    ap.add_argument("--expect-svg", type=int, default=None, help="Assert exact number of embedded asvg:svgBlip SVGs.")
+    ap.add_argument("--min-svg", type=int, default=None, help="Assert minimum number of embedded asvg:svgBlip SVGs.")
+    ap.add_argument("--expect-fonts", action="store_true", help="Assert subsetted TrueType fonts are embedded.")
+    ap.add_argument("--pdf", type=Path, default=None, help="Optional companion PDF to validate.")
+    ap.add_argument("--preview-dir", type=Path, default=None, help="Render companion PDF pages to PNGs for visual inspection.")
+    ap.add_argument("--dpi", type=int, default=140, help="DPI for pdftoppm preview rendering (default: 140).")
+    ap.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+    args = ap.parse_args(argv)
+
+    report = verify_docx(
+        args.docx.resolve(),
+        expect_svg=args.expect_svg,
+        min_svg=args.min_svg,
+        expect_fonts=args.expect_fonts,
+        pdf_path=args.pdf.resolve() if args.pdf else None,
+        preview_dir=args.preview_dir.resolve() if args.preview_dir else None,
+        dpi=args.dpi,
+    )
+
+    if args.as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        status = "PASS" if report["ok"] else "FAIL"
+        m = report["metrics"]
+        print(f"[{status}] {m['docx']} ({m['docx_bytes'] // 1024} KB)")
+        print(
+            f"  sections={m['sections']} drawings={m['drawings']} "
+            f"svg_blips={m['svg_blips']} embedded_fonts={m['embedded_font_files']}"
+        )
+        for chk in report["checks"]:
+            tag = "OK" if chk["ok"] else "FAIL"
+            print(f"  [{tag}] {chk['name']}: {chk['detail']}")
+        if m["preview_pages"]:
+            print("  Preview pages (inspect every page via read_file):")
+            for p in m["preview_pages"]:
+                print(f"    {p}")
+
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

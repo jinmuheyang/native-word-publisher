@@ -1,0 +1,42 @@
+{
+  "page": {
+    "size": "A4",
+    "margin_top": "2.54cm",
+    "margin_bottom": "2.54cm",
+    "margin_left": "3.18cm",
+    "margin_right": "3.18cm",
+    "different_first_page": true
+  },
+  "body": {
+    "font_cjk": "Noto Serif SC",
+    "font_latin": "STIX Two Text",
+    "size": "小四",
+    "line_spacing": "exact:22pt",
+    "space_after": "0pt",
+    "first_line_chars": 2
+  },
+  "headings": {
+    "h1": {
+      "size": "三号",
+      "align": "center",
+      "bold": true
+    },
+    "h2": {
+      "size": "四号",
+      "align": "left",
+      "space_before": "12pt",
+      "space_after": "6pt",
+      "style": "bottom_rule"
+    }
+  },
+  "table": {
+    "style": "grid",
+    "header_bg": "#F3F4F6",
+    "threeparttable": false
+  },
+  "header_footer": {
+    "header_center": "自定义排版规格示例",
+    "footer_style": "plain_number",
+    "footer_align": "center"
+  }
+}

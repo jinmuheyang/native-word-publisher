@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve real directory even when invoked through a symlink (e.g. ~/.gemini/config/skills/native-word-publisher)
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -L "$SOURCE" ]]; do
+  DIR="$(cd -P -- "$(dirname -- "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$(cd -P -- "$(dirname -- "$SOURCE")" && pwd)"
+SKILL_DIR="$(cd -P -- "$SCRIPT_DIR/.." && pwd)"
+
+if [[ "${1:-}" == "setup" ]]; then
+  shift
+  OFFLINE=0
+  PYTHON_BIN=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --offline) OFFLINE=1; shift ;;
+      --python) PYTHON_BIN="$2"; shift 2 ;;
+      -h|--help)
+        echo "Usage: nwp setup [--offline] [--python <path>]"
+        echo "Create the skill's isolated .venv and install dependencies from pyproject.toml."
+        exit 0
+        ;;
+      *) echo "Unknown setup option: $1" >&2; exit 2 ;;
+    esac
+  done
+
+  UV_BIN="${UV_BIN:-$(command -v uv || true)}"
+  if [[ -z "$UV_BIN" && -x "$HOME/.local/bin/uv" ]]; then
+    UV_BIN="$HOME/.local/bin/uv"
+  fi
+
+  if [[ -n "$UV_BIN" ]]; then
+    VENV_ARGS=()
+    PIP_ARGS=()
+    if [[ "$OFFLINE" -eq 1 ]]; then
+      VENV_ARGS+=(--no-python-downloads)
+      PIP_ARGS+=(--offline)
+    fi
+    if [[ -n "$PYTHON_BIN" ]]; then
+      VENV_ARGS+=(--python "$PYTHON_BIN")
+    fi
+    "$UV_BIN" venv "${VENV_ARGS[@]}" "$SKILL_DIR/.venv"
+    "$UV_BIN" pip install "${PIP_ARGS[@]}" --python "$SKILL_DIR/.venv/bin/python" -r "$SKILL_DIR/pyproject.toml"
+  else
+    BASE_PY="${PYTHON_BIN:-$(command -v python3)}"
+    "$BASE_PY" -m venv "$SKILL_DIR/.venv"
+    "$SKILL_DIR/.venv/bin/python" -m pip install -e "$SKILL_DIR"
+  fi
+  echo "[OK] Environment ready: $SKILL_DIR/.venv"
+  exit 0
+fi
+
+if [[ -n "${NWP_PYTHON:-}" && -x "${NWP_PYTHON}" ]]; then
+  PY="${NWP_PYTHON}"
+elif [[ -x "$SKILL_DIR/.venv/bin/python" ]]; then
+  PY="$SKILL_DIR/.venv/bin/python"
+elif [[ -x "$SKILL_DIR/.venv/Scripts/python.exe" ]]; then
+  PY="$SKILL_DIR/.venv/Scripts/python.exe"
+else
+  PY="$(command -v python3 || command -v python)"
+fi
+
+export PYTHONDONTWRITEBYTECODE=1
+export MPLCONFIGDIR="${MPLCONFIGDIR:-/tmp/mpl_cache}"
+
+if [[ "${1:-}" == "python" ]]; then
+  shift
+  export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+  exec "$PY" -B "$@"
+fi
+
+exec "$PY" -B "$SCRIPT_DIR/nwp_cli.py" "$@"

@@ -1,0 +1,20 @@
+[project]
+name = "native-word-publisher"
+version = "3.0.0"
+description = "Cross-platform native Word (.docx) & PDF publishing skill with prompt-driven styling, surgical OOXML editing, and intelligent user-template reproduction."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+dependencies = [
+    "docxtpl>=0.20.0",
+    "fonttools>=4.60.0",
+    "lxml>=6.0.0",
+    "matplotlib>=3.10.0",
+    "pillow>=12.0.0",
+    "python-docx>=1.2.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/jinmuheyang/native-word-publisher"
+Repository = "https://github.com/jinmuheyang/native-word-publisher"
+Issues = "https://github.com/jinmuheyang/native-word-publisher/issues"
