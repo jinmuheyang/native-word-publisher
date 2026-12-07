@@ -55,14 +55,19 @@ git clone https://github.com/jinmuheyang/native-word-publisher.git \
 ```
 
 ### 2. Prerequisites & One-Command Bootstrap
-Install **Pandoc** (or **Quarto**, which bundles Pandoc + Typst), plus optional **Poppler** (`pdftoppm`, `pdfinfo`, `pdffonts`, `pdftotext`) and **LibreOffice** (for non-Word PDF export):
+
+- **Recommended (Full Capability)**: install **Quarto** (bundles both Pandoc and Typst — no separate Pandoc install needed, and unlocks `.qmd` + `nwp fig-typst` dual-track vector diagrams) + **Poppler** (`pdftoppm`, `pdfinfo`, `pdffonts`, `pdftotext` for visual page audit and PDF template analysis).
+- **Lightweight / Fast Linux Alternative**: install standalone **Pandoc** + **Poppler** (full `.md` → `.docx`, template reproduction, and form filling; omits `.qmd` and `nwp fig-typst`). Add **LibreOffice** when Microsoft Word is not installed.
 
 ```bash
-# macOS (Homebrew)
-brew install pandoc poppler
-# Optional: brew install --cask quarto libreoffice
+# macOS (Homebrew) — Recommended full stack (Quarto bundles Pandoc + Typst)
+brew install --cask quarto && brew install poppler
+# Lightweight alternative (Markdown/templates/forms only, no Typst diagrams):
+# brew install pandoc poppler
+# Optional (only needed when Microsoft Word is not installed):
+# brew install --cask libreoffice
 
-# Ubuntu / Debian
+# Ubuntu / Debian (Lightweight apt install; for Quarto + Typst, install the .deb from quarto.org)
 sudo apt-get install -y pandoc poppler-utils libreoffice librsvg2-bin
 ```
 

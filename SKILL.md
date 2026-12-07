@@ -50,15 +50,18 @@ Route by `kind`:
 
 ### Branch 2: Markdown / Quarto → Custom-Styled Word & PDF
 
-1. Read [references/markdown-authoring.md](./references/markdown-authoring.md) for layout directives (`pagebreak`, `landscape`, `signature`, `keep-together`, per-table `widths`/`style`, inline colored spans) and publishing syntax (`threeparttable`, Colophon, callouts, OMML).
-2. Read [references/style-overrides.md](./references/style-overrides.md) whenever the user specifies exact fonts, Chinese sizes (`小四`/`三号`), fixed line spacing (`exact:22pt`), margins (`2.54cm`), heading rules, or table styles; read [references/themes-and-covers.md](./references/themes-and-covers.md) for built-in themes (`journal_pro` default) and `--cover-json` Cover + Auto-TOC shells.
-3. Compile sandboxed:
+1. **Interactive theme selection (ask once only when needed)**:
+   - **Skip asking** if the user uploaded a template/sample (Branch 1), already specified a theme name or complete styling requirements in text, is refining an existing `.docx` (Branch 3), explicitly asked to run without prompting, or is in a non-interactive session.
+   - **Otherwise**, before compiling, ask **one concise single-choice question** using the host agent's native interactive option-picker / question dialog when available (falling back to a short numbered list in chat). Place the best-fitting theme for the document first as recommended, include the 6 built-in themes with brief plain-language descriptions (`journal_pro`, `academic`, `oxbridge`, `editorial`, `modern`, `journal` — see [references/themes-and-covers.md](./references/themes-and-covers.md)), plus a **Custom / No preset** option (apply user-specified fonts/sizes/margins via `--style-override` / `--set` over a clean neutral base).
+2. Read [references/markdown-authoring.md](./references/markdown-authoring.md) for layout directives (`pagebreak`, `landscape`, `signature`, `keep-together`, per-table `widths`/`style`, inline colored spans) and publishing syntax (`threeparttable`, Colophon, callouts, OMML).
+3. Read [references/style-overrides.md](./references/style-overrides.md) whenever the user specifies exact fonts, Chinese sizes (`小四`/`三号`), fixed line spacing (`exact:22pt`), margins (`2.54cm`), heading rules, or table styles (including when **Custom / No preset** is chosen); read [references/themes-and-covers.md](./references/themes-and-covers.md) for built-in themes (`journal_pro` default) and `--cover-json` Cover + Auto-TOC shells.
+4. Compile sandboxed:
    ```bash
-   <skill_dir>/scripts/nwp build <input.md|qmd> --theme journal_pro \
+   <skill_dir>/scripts/nwp build <input.md|qmd> --theme <theme> \
      [--style-override <ov.json>] [--set body.size=小四 --set body.line_spacing=exact:22pt] \
      --out <output.docx>
    ```
-4. Export PDF & embed fonts:
+5. Export PDF & embed fonts:
    ```bash
    <skill_dir>/scripts/nwp export <output.docx> --pdf <output.pdf> [--embed-fonts]
    ```

@@ -62,14 +62,19 @@ git clone https://github.com/jinmuheyang/native-word-publisher.git \
 ```
 
 ### 2. 基础依赖与一键初始化
-需安装 **Pandoc**（或内置 Pandoc + Typst 的 **Quarto**）；推荐同时安装 **Poppler**（用于逐页视觉检查与 PDF 模板分析）及 **LibreOffice**（跨平台无 Word 环境 PDF 导出）：
+
+- **推荐安装（完整能力，一步到位）**：安装 **Quarto**（内置 Pandoc + Typst，**无需单独再装 Pandoc**，同时解锁 `.qmd` 与 `nwp fig-typst` 双轨矢量图）+ **Poppler**（用于逐页看图审校与 PDF 样张逆向分析）。
+- **轻量安装 / Linux 极速起步**：安装独立 **Pandoc** + **Poppler**（完整支持 `.md` 编译、模板复刻与填表，不含 `.qmd` 和 Typst 绘图）。未安装 Microsoft Word 时补装 **LibreOffice** 用于 PDF 导出。
 
 ```bash
-# macOS
-brew install pandoc poppler
-# 可选：brew install --cask quarto libreoffice
+# macOS (Homebrew) — 推荐完整安装（Quarto 自带 Pandoc + Typst）
+brew install --cask quarto && brew install poppler
+# 轻量替代方案（仅编译 .md / 模板 / 填表，不含 Typst 矢量图）：
+# brew install pandoc poppler
+# 可选（仅在未安装 Microsoft Word 时需要）：
+# brew install --cask libreoffice
 
-# Ubuntu / Debian
+# Ubuntu / Debian（轻量 apt 一键安装；如需 Quarto + Typst，请从 quarto.org 安装 .deb 包）
 sudo apt-get install -y pandoc poppler-utils libreoffice librsvg2-bin
 ```
 
