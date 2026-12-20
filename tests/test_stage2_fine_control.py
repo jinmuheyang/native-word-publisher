@@ -51,7 +51,7 @@ class TestStyleSpecParsers(unittest.TestCase):
         self.assertEqual(parse_first_line_chars("2字符"), 200)
 
     def test_set_assignments_and_merge(self) -> None:
-        base = json.loads((REPO_ROOT / "resources/themes/journal_pro.json").read_text(encoding="utf-8"))
+        base = json.loads((REPO_ROOT / "resources/themes/business.json").read_text(encoding="utf-8"))
         parsed = parse_set_assignments(
             [
                 "body.font_cjk=FangSong",
@@ -78,7 +78,7 @@ class TestStyleSpecParsers(unittest.TestCase):
         self.assertEqual(merged["header_footer"]["footer_align"], "right")
 
     def test_unknown_override_key_fails_fast_with_hint(self) -> None:
-        base = json.loads((REPO_ROOT / "resources/themes/journal_pro.json").read_text(encoding="utf-8"))
+        base = json.loads((REPO_ROOT / "resources/themes/business.json").read_text(encoding="utf-8"))
         with self.assertRaisesRegex(ValueError, r"body\.font_cn.*body\.font_cjk"):
             apply_style_overrides(base, parse_set_assignments(["body.font_cn=FangSong"]))
         with self.assertRaisesRegex(ValueError, r"page\.margin.*page\.margins"):

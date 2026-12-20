@@ -15,8 +15,10 @@ from doc_inspect import main as inspect_main
 from doc_patch import main as patch_main
 from form_filler import fill_blank_form
 from nwp_paths import (
+    DEFAULT_THEME,
     SEMANTIC_LUA_FILTER,
     SKILL_DIR,
+    THEME_ALIASES,
     THEMES_DIR,
     WORD_APPLESCRIPT,
     find_pandoc_cmd,
@@ -31,6 +33,7 @@ from nwp_paths import (
     render_pdf_previews,
     resolve_pdf_engine,
 )
+from ooxml_utils import sanitize_docx_file
 from shell_assembler import fill_template
 from template_analyzer import main as analyze_main
 from template_extractor import main as extract_template_main
@@ -108,6 +111,30 @@ def _cmd_fill_form(argv: list[str]) -> int:
         preview_dir=args.preview_dir.resolve() if args.preview_dir else None,
         stage_dir=args.stage_dir.resolve() if args.stage_dir else None,
     )
+    return 0
+
+
+def _cmd_sanitize(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(
+        prog="nwp sanitize",
+        description="Repair missing [Content_Types].xml entries, OOXML child ordering, drawing IDs, and Word prompt flags.",
+    )
+    ap.add_argument("in_docx", type=Path, help="Input .docx file.")
+    ap.add_argument("--out", type=Path, default=None, help="Output .docx path (default: repair in-place).")
+    ap.add_argument("--json", action="store_true", dest="as_json")
+    args = ap.parse_args(argv)
+
+    src = args.in_docx.resolve()
+    dst = args.out.resolve() if args.out else src
+    report = sanitize_docx_file(src, dst, strip_update_prompts=True)
+    if args.as_json:
+        print(json.dumps({"docx": str(dst), **report}, ensure_ascii=False, indent=2))
+    else:
+        print(f"[OK] Sanitized {dst} (healed={report['healed_total']})")
+        if report["healed_total"]:
+            for k, v in report.items():
+                if k != "healed_total" and v:
+                    print(f"  {k}: {v}")
     return 0
 
 
@@ -210,6 +237,10 @@ def _cmd_themes(argv: list[str]) -> int:
     args = ap.parse_args(argv)
 
     rows = []
+    aliases_by_target: dict[str, list[str]] = {}
+    for alias, target in THEME_ALIASES.items():
+        aliases_by_target.setdefault(target, []).append(alias)
+
     for path in list_theme_paths():
         data = json.loads(path.read_text(encoding="utf-8"))
         fonts = data.get("fonts", {})
@@ -218,11 +249,13 @@ def _cmd_themes(argv: list[str]) -> int:
             {
                 "name": path.stem,
                 "display_name": data.get("display_name", ""),
+                "scenario": data.get("scenario", ""),
                 "indent_chars": typo.get("first_line_chars", 0) // 100,
                 "cjk_body": fonts.get("cjk_body", ""),
                 "latin_body": fonts.get("latin_body", ""),
                 "math": fonts.get("math", ""),
                 "description": data.get("description", ""),
+                "legacy_aliases": aliases_by_target.get(path.stem, []),
                 "path": str(path),
             }
         )
@@ -231,12 +264,15 @@ def _cmd_themes(argv: list[str]) -> int:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
     else:
         for r in rows:
-            default_mark = " (default)" if r["name"] == "journal_pro" else ""
+            default_mark = " (default)" if r["name"] == DEFAULT_THEME else ""
             print(f"- {r['name']}{default_mark}: {r['display_name']}")
+            if r["scenario"]:
+                print(f"    scenarios: {r['scenario']}")
             print(
                 f"    fonts: {r['cjk_body']} / {r['latin_body']} / {r['math']} | "
                 f"indent: {r['indent_chars']}ch"
             )
+        print("\nLegacy CLI aliases (still accepted by `--theme`): " + ", ".join(f"{k}->{v}" for k, v in THEME_ALIASES.items()))
     return 0
 
 
@@ -339,6 +375,7 @@ def _print_help() -> None:
         "  fill              Fill a Jinja2-tagged .docx template via docxtpl\n"
         "  fill-form         Fill a blank institutional .docx form (no Jinja2 tags) by slot ID or label\n"
         "  export            Export .docx to PDF (macOS MS Word or LibreOffice) & embed fonts\n"
+        "  sanitize          Repair OPC ContentTypes, OOXML schema ordering, drawing IDs, and prompt triggers\n"
         "  verify            Check .docx package integrity and optionally render PDF page previews\n"
         "  fig-typst         Compile a Typst .typ diagram to paired .svg + 300 DPI .png\n"
         "  python            Run a Python script inside the skill's .venv (with nwp_plot helper)\n"
@@ -364,6 +401,7 @@ def main(argv: list[str] | None = None) -> int:
         "fill": _cmd_fill,
         "fill-form": _cmd_fill_form,
         "export": _cmd_export,
+        "sanitize": _cmd_sanitize,
         "verify": verify_main,
         "fig-typst": _cmd_fig_typst,
         "themes": _cmd_themes,

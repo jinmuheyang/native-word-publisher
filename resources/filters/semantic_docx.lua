@@ -8,6 +8,7 @@
 --      ::: {.landscape} ... :::
 --      ::: {.align-right} / {.align-center} / {.align-left} / {.signature} ... :::
 --      ::: {.keep-together} ... :::
+--      ::: {.meta} ... :::
 --      ::: {.table style="grid" widths="20,50,30" bleed="false" header-bg="#F3F4F6"} ... :::
 --      [text]{color="#B91C1C" bold="true" italic="false" size="11pt" font="黑体" bg="#FEF3C7"}
 
@@ -115,6 +116,16 @@ function Div(el)
       table.insert(blocks, b)
     end
     table.insert(blocks, make_marker("@@NWP_LANDSCAPE_END@@"))
+    return blocks
+  end
+
+  -- Explicit metadata info card wrapper (2-col or 4-col key-value tables)
+  if has_class(el, "meta") or has_class(el, "doc-meta") then
+    local blocks = { make_marker("@@NWP_META_BEGIN@@") }
+    for _, b in ipairs(el.content) do
+      table.insert(blocks, b)
+    end
+    table.insert(blocks, make_marker("@@NWP_META_END@@"))
     return blocks
   end
 

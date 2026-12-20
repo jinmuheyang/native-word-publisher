@@ -23,15 +23,20 @@ import xml.etree.ElementTree as ET
 
 from ooxml_utils import (
     A_NS,
+    LVL_ORDER,
     M_NS,
     NS,
     PPR_ORDER,
     RPR_ORDER,
     SECTPR_ORDER,
+    SETTINGS_ORDER,
+    STYLE_ORDER,
     TBLPR_ORDER,
     TCPR_ORDER,
+    TRPR_ORDER,
     W_NS,
     WP_NS,
+    ensure_content_types_complete,
     get_or_create,
     make_el,
     parse_xml,
@@ -54,6 +59,8 @@ NWP_BLOCK_BEGIN_RE = re.compile(r"^@@NWP_BLOCK_BEGIN:([^@]*)@@$")
 NWP_BLOCK_END = "@@NWP_BLOCK_END@@"
 NWP_TABLE_BEGIN_RE = re.compile(r"^@@NWP_TABLE_BEGIN:([^@]*)@@$")
 NWP_TABLE_END = "@@NWP_TABLE_END@@"
+NWP_META_BEGIN = "@@NWP_META_BEGIN@@"
+NWP_META_END = "@@NWP_META_END@@"
 NWP_SPAN_BEGIN_RE = re.compile(r"@@NWP_SPAN_BEGIN:([^@]*)@@")
 NWP_SPAN_END = "@@NWP_SPAN_END@@"
 
@@ -192,6 +199,7 @@ def _process_block_list(
     table_overrides: Dict[ET.Element, Dict[str, str]],
     directive_paras: Set[ET.Element],
     landscape_tables: Set[ET.Element],
+    meta_marked_tables: Set[ET.Element],
     in_landscape: bool = False,
 ) -> List[ET.Element]:
     """Recursively process block-level layout directives so nested Divs (e.g. .table inside .landscape) work cleanly."""
@@ -224,7 +232,14 @@ def _process_block_list(
                     inner.append(children[j])
                     j += 1
                 processed_inner = _process_block_list(
-                    inner, body, theme, table_overrides, directive_paras, landscape_tables, in_landscape=True
+                    inner,
+                    body,
+                    theme,
+                    table_overrides,
+                    directive_paras,
+                    landscape_tables,
+                    meta_marked_tables,
+                    in_landscape=True,
                 )
                 for node in processed_inner:
                     if node.tag == qn("w:tbl"):
@@ -253,7 +268,14 @@ def _process_block_list(
                     inner.append(children[j])
                     j += 1
                 processed_inner = _process_block_list(
-                    inner, body, theme, table_overrides, directive_paras, landscape_tables, in_landscape=in_landscape
+                    inner,
+                    body,
+                    theme,
+                    table_overrides,
+                    directive_paras,
+                    landscape_tables,
+                    meta_marked_tables,
+                    in_landscape=in_landscape,
                 )
                 paras_in = [x for x in processed_inner if x.tag == qn("w:p")]
                 for idx_p, p_el in enumerate(paras_in):
@@ -283,6 +305,38 @@ def _process_block_list(
                 i = j + 1
                 continue
 
+            if txt == NWP_META_BEGIN:
+                j = i + 1
+                depth = 1
+                inner = []
+                while j < n:
+                    if children[j].tag == qn("w:p"):
+                        t_j = _p_text(children[j])
+                        if t_j == NWP_META_BEGIN:
+                            depth += 1
+                        elif t_j == NWP_META_END:
+                            depth -= 1
+                            if depth == 0:
+                                break
+                    inner.append(children[j])
+                    j += 1
+                processed_inner = _process_block_list(
+                    inner,
+                    body,
+                    theme,
+                    table_overrides,
+                    directive_paras,
+                    landscape_tables,
+                    meta_marked_tables,
+                    in_landscape=in_landscape,
+                )
+                for node in processed_inner:
+                    if node.tag == qn("w:tbl"):
+                        meta_marked_tables.add(node)
+                out.extend(processed_inner)
+                i = j + 1
+                continue
+
             m_tbl = NWP_TABLE_BEGIN_RE.match(txt)
             if m_tbl:
                 spec = _parse_kv_spec(m_tbl.group(1))
@@ -301,7 +355,14 @@ def _process_block_list(
                     inner.append(children[j])
                     j += 1
                 processed_inner = _process_block_list(
-                    inner, body, theme, table_overrides, directive_paras, landscape_tables, in_landscape=in_landscape
+                    inner,
+                    body,
+                    theme,
+                    table_overrides,
+                    directive_paras,
+                    landscape_tables,
+                    meta_marked_tables,
+                    in_landscape=in_landscape,
                 )
                 for node in processed_inner:
                     if node.tag == qn("w:tbl"):
@@ -321,28 +382,31 @@ def _process_block_list(
 
 def _process_layout_directives(
     body: ET.Element, theme: dict
-) -> Tuple[Dict[ET.Element, Dict[str, str]], Set[ET.Element], Set[ET.Element]]:
-    """Process pagebreak, landscape, block alignment/keep-together, per-table directives, and inline spans.
+) -> Tuple[Dict[ET.Element, Dict[str, str]], Set[ET.Element], Set[ET.Element], Set[ET.Element]]:
+    """Process pagebreak, landscape, block alignment/keep-together, meta/table directives, and inline spans.
 
-    Returns (table_overrides, directive_styled_paras, landscape_tables).
+    Returns (table_overrides, directive_styled_paras, landscape_tables, meta_marked_tables).
     """
     table_overrides: Dict[ET.Element, Dict[str, str]] = {}
     directive_paras: Set[ET.Element] = set()
     landscape_tables: Set[ET.Element] = set()
+    meta_marked_tables: Set[ET.Element] = set()
 
     # 1. Inline spans across entire body (including inside tables)
     for p in body.findall(".//w:p", NS):
         _apply_span_directives_in_para(p)
 
     # 2. Recursively process block-level directives in body
-    out = _process_block_list(list(body), body, theme, table_overrides, directive_paras, landscape_tables)
+    out = _process_block_list(
+        list(body), body, theme, table_overrides, directive_paras, landscape_tables, meta_marked_tables
+    )
 
     for ch in list(body):
         body.remove(ch)
     for el in out:
         body.append(el)
 
-    return table_overrides, directive_paras, landscape_tables
+    return table_overrides, directive_paras, landscape_tables, meta_marked_tables
 
 
 def _p_text(p: ET.Element) -> str:
@@ -440,6 +504,7 @@ def _polish_numbering(xml_bytes: bytes, theme: dict) -> bytes:
                     color=accent,
                     bold=True,
                 )
+            sort_children(lvl, LVL_ORDER)
 
     return serialize_xml(root, declared)
 
@@ -447,7 +512,7 @@ def _polish_numbering(xml_bytes: bytes, theme: dict) -> bytes:
 def _set_cell_margins(tcpr: ET.Element, top: int, bottom: int, left: int, right: int) -> None:
     remove_children(tcpr, ["w:tcMar"])
     mar = make_el("w:tcMar")
-    for side, val in (("top", top), ("bottom", bottom), ("left", left), ("right", right)):
+    for side, val in (("top", top), ("left", left), ("bottom", bottom), ("right", right)):
         mar.append(make_el(f"w:{side}", {"w:w": str(val), "w:type": "dxa"}))
     tcpr.append(mar)
 
@@ -458,17 +523,19 @@ def _build_callout_table(
     content_w: int,
     title: str = "",
     is_first_callout: bool = False,
+    kind: str = "quote",
 ) -> ET.Element:
     c = theme["colors"]
     f = theme["fonts"]
     sz = theme["sizes_half_pt"]
     t = theme["typography"]
     style = t.get("callout_style", "left_accent_fill")
+    is_warning = kind == "warning"
 
     # Determine container width (LaTeX abstract & Oxbridge abstract use refined symmetrical inset)
-    if style == "latex_abstract" and is_first_callout:
+    if not is_warning and style == "latex_abstract" and is_first_callout and kind in ("quote", "summary"):
         box_w = content_w - 520
-    elif style == "oxbridge_ivory" and is_first_callout:
+    elif not is_warning and style == "oxbridge_ivory" and is_first_callout and kind in ("quote", "summary"):
         box_w = content_w - 220
     else:
         box_w = content_w
@@ -503,48 +570,57 @@ def _build_callout_table(
 
     tcbdr = make_el("w:tcBorders")
     bg_fill: Optional[str] = c["callout_bg"]
+    title_color = c["accent"]
 
-    if style == "latex_abstract":
-        if is_first_callout:
+    if is_warning:
+        set_border_side(tcbdr, "top", val="none")
+        set_border_side(tcbdr, "left", val="single", sz=18, color="B45309")
+        set_border_side(tcbdr, "bottom", val="none")
+        set_border_side(tcbdr, "right", val="none")
+        bg_fill = "FFFBEB"
+        title_color = "B45309"
+        pad_tb, pad_l, pad_r = 140, 220, 190
+    elif style == "latex_abstract":
+        if is_first_callout and kind in ("quote", "summary"):
             # Pure LaTeX \begin{abstract} aesthetic: white bg, hairline top & bottom only!
             set_border_side(tcbdr, "top", val="single", sz=4, color="9CA3AF")
-            set_border_side(tcbdr, "bottom", val="single", sz=4, color="9CA3AF")
             set_border_side(tcbdr, "left", val="none")
+            set_border_side(tcbdr, "bottom", val="single", sz=4, color="9CA3AF")
             set_border_side(tcbdr, "right", val="none")
             bg_fill = None
             pad_tb, pad_l, pad_r = 145, 110, 110
         else:
             # Clean academic framed review list: slender dark graphite left rule on crisp paper
-            set_border_side(tcbdr, "left", val="single", sz=12, color="4B5563")
             set_border_side(tcbdr, "top", val="none")
+            set_border_side(tcbdr, "left", val="single", sz=12, color="4B5563")
             set_border_side(tcbdr, "bottom", val="none")
             set_border_side(tcbdr, "right", val="none")
             bg_fill = "FAFAFA"
             pad_tb, pad_l, pad_r = 105, 210, 165
     elif style == "oxbridge_ivory":
         set_border_side(tcbdr, "top", val="single", sz=4, color="D8CFC2")
-        set_border_side(tcbdr, "bottom", val="single", sz=4, color="D8CFC2")
         set_border_side(tcbdr, "left", val="single", sz=14, color=c["callout_border"])
+        set_border_side(tcbdr, "bottom", val="single", sz=4, color="D8CFC2")
         set_border_side(tcbdr, "right", val="none")
         pad_tb, pad_l, pad_r = 150, 220, 195
     elif style == "editorial_clean":
-        set_border_side(tcbdr, "left", val="single", sz=16, color=c["callout_border"])
         set_border_side(tcbdr, "top", val="none")
+        set_border_side(tcbdr, "left", val="single", sz=16, color=c["callout_border"])
         set_border_side(tcbdr, "bottom", val="none")
         set_border_side(tcbdr, "right", val="none")
         pad_tb, pad_l, pad_r = 150, 230, 200
     elif style == "academic_frame":
-        set_border_side(tcbdr, "left", val="single", sz=18, color=c["callout_border"])
         set_border_side(tcbdr, "top", val="single", sz=6, color=c["callout_border"])
+        set_border_side(tcbdr, "left", val="single", sz=18, color=c["callout_border"])
         set_border_side(tcbdr, "bottom", val="single", sz=6, color=c["callout_border"])
         set_border_side(tcbdr, "right", val="none")
         pad_tb, pad_l, pad_r = 140, 210, 190
     else:
-        set_border_side(tcbdr, "left", val="single", sz=24, color=c["callout_border"])
         set_border_side(tcbdr, "top", val="none")
+        set_border_side(tcbdr, "left", val="single", sz=20, color=c["callout_border"])
         set_border_side(tcbdr, "bottom", val="none")
         set_border_side(tcbdr, "right", val="none")
-        pad_tb, pad_l, pad_r = 145, 220, 200
+        pad_tb, pad_l, pad_r = 140, 220, 195
 
     tcpr.append(tcbdr)
     if bg_fill and bg_fill.upper() != "FFFFFF":
@@ -567,7 +643,7 @@ def _build_callout_table(
             latin_font=f["latin_heading"],
             cjk_font=f["cjk_heading"],
             sz=sz["callout"],
-            color=c["accent"],
+            color=title_color,
             bold=True,
         )
         trun.append(trpr_r)
@@ -674,6 +750,7 @@ def _convert_callout_markers(body: ET.Element, theme: dict, content_w: int) -> S
             if m:
                 meta = m.group(1)
                 parts = meta.split(":", 1)
+                kind = parts[0].strip().lower() if parts else "quote"
                 title = parts[1].strip() if len(parts) > 1 else ""
                 inner: List[ET.Element] = []
                 i += 1
@@ -690,11 +767,12 @@ def _convert_callout_markers(body: ET.Element, theme: dict, content_w: int) -> S
                     content_w,
                     title=title,
                     is_first_callout=(callout_seen == 0),
+                    kind=kind,
                 )
                 callout_seen += 1
                 callout_tables.add(tbl)
                 if new_children and new_children[-1].tag == qn("w:tbl"):
-                    new_children.append(_make_spacer_para(150))
+                    new_children.append(_make_spacer_para(180))
                 new_children.append(tbl)
                 continue
         new_children.append(el)
@@ -703,7 +781,7 @@ def _convert_callout_markers(body: ET.Element, theme: dict, content_w: int) -> S
     final_children: List[ET.Element] = []
     for el in new_children:
         if el.tag == qn("w:tbl") and final_children and final_children[-1].tag == qn("w:tbl"):
-            final_children.append(_make_spacer_para(150))
+            final_children.append(_make_spacer_para(180))
         final_children.append(el)
 
     for c in list(body):
@@ -734,15 +812,16 @@ def _polish_masthead(body: ET.Element, theme: dict, content_w: int) -> None:
     h1_ppr = get_or_create(h1, "w:pPr", insert_first=True)
     remove_children(h1_ppr, ["w:pBdr", "w:spacing", "w:jc", "w:ind"])
 
-    if style in ("modern_left", "editorial_left"):
+    if style in ("modern_left", "editorial_left", "business_bar", "briefing_compact"):
         kicker_txt = t.get("kicker_text", "")
         if kicker_txt:
             kp = make_el("w:p")
             kppr = make_el("w:pPr")
             kppr.append(make_el("w:keepNext"))
-            kppr.append(make_el("w:spacing", {"w:before": "0", "w:after": "50", "w:line": "240", "w:lineRule": "auto"}))
+            kppr.append(make_el("w:spacing", {"w:before": "0", "w:after": "45", "w:line": "240", "w:lineRule": "auto"}))
             kppr.append(make_el("w:ind", {"w:firstLineChars": "0", "w:firstLine": "0"}))
             kppr.append(make_el("w:jc", {"w:val": "left"}))
+            sort_children(kppr, PPR_ORDER)
             kp.append(kppr)
             kr = make_el("w:r")
             krpr = make_el("w:rPr")
@@ -753,7 +832,7 @@ def _polish_masthead(body: ET.Element, theme: dict, content_w: int) -> None:
                 sz=sz["kicker"],
                 color=c["accent"],
                 bold=True,
-                char_spacing=24,
+                char_spacing=24 if style != "briefing_compact" else 16,
             )
             kr.append(krpr)
             kr.append(make_el("w:t", {"xml:space": "preserve"}, kicker_txt))
@@ -761,14 +840,218 @@ def _polish_masthead(body: ET.Element, theme: dict, content_w: int) -> None:
             body.insert(h1_idx, kp)
             h1_idx += 1
 
-        h1_ppr.append(make_el("w:spacing", {"w:before": "0", "w:after": "155", "w:line": "250", "w:lineRule": "auto"}))
+        sub_txt = t.get("subtitle_text", "")
+        bar_sz = 8 if style == "briefing_compact" else (12 if style == "editorial_left" else 14)
+        if sub_txt:
+            h1_ppr.append(
+                make_el(
+                    "w:spacing",
+                    {"w:before": "0", "w:after": "55", "w:line": "250", "w:lineRule": "auto"},
+                )
+            )
+            h1_ppr.append(make_el("w:ind", {"w:firstLineChars": "0", "w:firstLine": "0"}))
+            h1_ppr.append(make_el("w:jc", {"w:val": "left"}))
+            sort_children(h1_ppr, PPR_ORDER)
+
+            sp = make_el("w:p")
+            sppr = make_el("w:pPr")
+            sppr.append(make_el("w:keepNext"))
+            sppr.append(
+                make_el(
+                    "w:spacing",
+                    {
+                        "w:before": "0",
+                        "w:after": "120" if style == "briefing_compact" else "165",
+                        "w:line": "240",
+                        "w:lineRule": "auto",
+                    },
+                )
+            )
+            sppr.append(make_el("w:ind", {"w:firstLineChars": "0", "w:firstLine": "0"}))
+            sppr.append(make_el("w:jc", {"w:val": "left"}))
+            spbdr = make_el("w:pBdr")
+            set_border_side(spbdr, "bottom", val="single", sz=bar_sz, color=c["accent"], space=8)
+            sppr.append(spbdr)
+            sort_children(sppr, PPR_ORDER)
+            sp.append(sppr)
+            sr = make_el("w:r")
+            srpr = make_el("w:rPr")
+            set_rpr(
+                srpr,
+                latin_font=f["latin_body"],
+                cjk_font=f["cjk_body"],
+                sz=sz["subtitle"],
+                color=c["muted"],
+                bold=False,
+                italic=False,
+            )
+            sr.append(srpr)
+            sr.append(make_el("w:t", {"xml:space": "preserve"}, sub_txt))
+            sp.append(sr)
+            body.insert(h1_idx + 1, sp)
+        else:
+            h1_ppr.append(
+                make_el(
+                    "w:spacing",
+                    {
+                        "w:before": "0",
+                        "w:after": "115" if style == "briefing_compact" else "155",
+                        "w:line": "250",
+                        "w:lineRule": "auto",
+                    },
+                )
+            )
+            h1_ppr.append(make_el("w:ind", {"w:firstLineChars": "0", "w:firstLine": "0"}))
+            h1_ppr.append(make_el("w:jc", {"w:val": "left"}))
+            pbdr = make_el("w:pBdr")
+            set_border_side(pbdr, "bottom", val="single", sz=bar_sz, color=c["accent"], space=8)
+            h1_ppr.append(pbdr)
+            sort_children(h1_ppr, PPR_ORDER)
+
+    elif style == "gov_redhead":
+        # GB/T 9704 official document masthead: optional centered red agency header (--kicker)
+        # + optional doc issue number (--subtitle) + full-width red divider rule, then centered H1 title.
+        kicker_txt = t.get("kicker_text", "")
+        sub_txt = t.get("subtitle_text", "")
+        if kicker_txt:
+            kp = make_el("w:p")
+            kppr = make_el("w:pPr")
+            kppr.append(make_el("w:keepNext"))
+            kppr.append(make_el("w:spacing", {"w:before": "0", "w:after": "140", "w:line": "260", "w:lineRule": "auto"}))
+            kppr.append(make_el("w:ind", {"w:firstLineChars": "0", "w:firstLine": "0"}))
+            kppr.append(make_el("w:jc", {"w:val": "center"}))
+            sort_children(kppr, PPR_ORDER)
+            kp.append(kppr)
+            kr = make_el("w:r")
+            krpr = make_el("w:rPr")
+            set_rpr(
+                krpr,
+                latin_font=f["latin_heading"],
+                cjk_font=f["cjk_heading"],
+                sz=sz["kicker"],
+                color=c["accent"],
+                bold=True,
+                char_spacing=60,
+            )
+            kr.append(krpr)
+            kr.append(make_el("w:t", {"xml:space": "preserve"}, kicker_txt))
+            kp.append(kr)
+            body.insert(h1_idx, kp)
+            h1_idx += 1
+
+            if sub_txt:
+                sp = make_el("w:p")
+                sppr = make_el("w:pPr")
+                sppr.append(make_el("w:keepNext"))
+                sppr.append(make_el("w:spacing", {"w:before": "0", "w:after": "100", "w:line": "280", "w:lineRule": "auto"}))
+                sppr.append(make_el("w:ind", {"w:firstLineChars": "0", "w:firstLine": "0"}))
+                sppr.append(make_el("w:jc", {"w:val": "center"}))
+                spbdr = make_el("w:pBdr")
+                set_border_side(spbdr, "bottom", val="single", sz=18, color=c["accent"], space=10)
+                sppr.append(spbdr)
+                sort_children(sppr, PPR_ORDER)
+                sp.append(sppr)
+                sr = make_el("w:r")
+                srpr = make_el("w:rPr")
+                set_rpr(
+                    srpr,
+                    latin_font=f["latin_body"],
+                    cjk_font=f["cjk_body"],
+                    sz=sz["subtitle"],
+                    color=c["ink"],
+                    bold=False,
+                    italic=False,
+                )
+                sr.append(srpr)
+                sr.append(make_el("w:t", {"xml:space": "preserve"}, sub_txt))
+                sp.append(sr)
+                body.insert(h1_idx, sp)
+                h1_idx += 1
+            else:
+                rp = make_el("w:p")
+                rppr = make_el("w:pPr")
+                rppr.append(make_el("w:keepNext"))
+                rppr.append(make_el("w:spacing", {"w:before": "0", "w:after": "220", "w:line": "40", "w:lineRule": "exact"}))
+                rppr.append(make_el("w:ind", {"w:firstLineChars": "0", "w:firstLine": "0"}))
+                rpbdr = make_el("w:pBdr")
+                set_border_side(rpbdr, "bottom", val="single", sz=18, color=c["accent"], space=1)
+                rppr.append(rpbdr)
+                sort_children(rppr, PPR_ORDER)
+                rp.append(rppr)
+                body.insert(h1_idx, rp)
+                h1_idx += 1
+
+        h1_ppr.append(
+            make_el(
+                "w:spacing",
+                {
+                    "w:before": "180" if kicker_txt else "0",
+                    "w:after": "280",
+                    "w:line": "560",
+                    "w:lineRule": "exact",
+                },
+            )
+        )
         h1_ppr.append(make_el("w:ind", {"w:firstLineChars": "0", "w:firstLine": "0"}))
-        h1_ppr.append(make_el("w:jc", {"w:val": "left"}))
-        pbdr = make_el("w:pBdr")
-        bar_sz = 12 if style == "editorial_left" else 16
-        set_border_side(pbdr, "bottom", val="single", sz=bar_sz, color=c["accent"], space=8)
-        h1_ppr.append(pbdr)
+        h1_ppr.append(make_el("w:jc", {"w:val": "center"}))
         sort_children(h1_ppr, PPR_ORDER)
+
+        if not kicker_txt and sub_txt:
+            sp = make_el("w:p")
+            sppr = make_el("w:pPr")
+            sppr.append(make_el("w:keepNext"))
+            sppr.append(make_el("w:spacing", {"w:before": "0", "w:after": "200", "w:line": "440", "w:lineRule": "exact"}))
+            sppr.append(make_el("w:ind", {"w:firstLineChars": "0", "w:firstLine": "0"}))
+            sppr.append(make_el("w:jc", {"w:val": "center"}))
+            sort_children(sppr, PPR_ORDER)
+            sp.append(sppr)
+            sr = make_el("w:r")
+            srpr = make_el("w:rPr")
+            set_rpr(
+                srpr,
+                latin_font=f["latin_body"],
+                cjk_font=f["cjk_body"],
+                sz=sz["subtitle"],
+                color=c["ink"],
+                bold=False,
+                italic=False,
+            )
+            sr.append(srpr)
+            sr.append(make_el("w:t", {"xml:space": "preserve"}, sub_txt))
+            sp.append(sr)
+            body.insert(h1_idx + 1, sp)
+
+    elif style == "thesis_center":
+        # Clean Chinese university thesis centered title without decorative colored rules
+        h1_ppr.append(make_el("w:spacing", {"w:before": "100", "w:after": "180", "w:line": "300", "w:lineRule": "auto"}))
+        h1_ppr.append(make_el("w:ind", {"w:firstLineChars": "0", "w:firstLine": "0"}))
+        h1_ppr.append(make_el("w:jc", {"w:val": "center"}))
+        sort_children(h1_ppr, PPR_ORDER)
+        sub_txt = t.get("subtitle_text", "")
+        if sub_txt:
+            sp = make_el("w:p")
+            sppr = make_el("w:pPr")
+            sppr.append(make_el("w:keepNext"))
+            sppr.append(make_el("w:spacing", {"w:before": "0", "w:after": "180", "w:line": "260", "w:lineRule": "auto"}))
+            sppr.append(make_el("w:ind", {"w:firstLineChars": "0", "w:firstLine": "0"}))
+            sppr.append(make_el("w:jc", {"w:val": "center"}))
+            sort_children(sppr, PPR_ORDER)
+            sp.append(sppr)
+            sr = make_el("w:r")
+            srpr = make_el("w:rPr")
+            set_rpr(
+                srpr,
+                latin_font=f["latin_body"],
+                cjk_font=f["cjk_body"],
+                sz=sz["subtitle"],
+                color=c["subtle_text"],
+                bold=False,
+                italic=False,
+            )
+            sr.append(srpr)
+            sr.append(make_el("w:t", {"xml:space": "preserve"}, sub_txt))
+            sp.append(sr)
+            body.insert(h1_idx + 1, sp)
 
     elif style == "journal_center":
         # Pure LaTeX / top Chinese academic journal masthead — sculptural typography, zero clutter
@@ -937,7 +1220,14 @@ def _is_meta_table(tbl: ET.Element) -> bool:
     return (c0, c1) in {
         ("项目", "内容"),
         ("字段", "内容"),
+        ("基本信息", "内容"),
+        ("文档信息", "内容"),
+        ("会议信息", "内容"),
+        ("报告信息", "内容"),
+        ("属性", "内容"),
         ("Item", "Value"),
+        ("Field", "Value"),
+        ("Key", "Value"),
         ("项目", "说明"),
     }
 
@@ -1149,17 +1439,33 @@ def _style_meta_table(tbl: ET.Element, theme: dict, content_w: int) -> None:
     sz = theme["sizes_half_pt"]
     t = theme["typography"]
     meta_style = t.get("meta_style", "default")
-    is_modern = t["table_style"] == "modern_tinted"
+    is_modern = t["table_style"] in ("modern_tinted", "business_clean")
 
     rows = tbl.findall("w:tr", NS)
-    if _is_meta_table(tbl):
+    if not rows:
+        return
+    # Strip synthetic 2-column header row ("项目 | 内容", etc.) or completely blank Markdown header row
+    first_cells = rows[0].findall("w:tc", NS)
+    if _is_meta_table(tbl) or (len(rows) >= 2 and all("".join(tc.itertext()).strip() == "" for tc in first_cells)):
         tbl.remove(rows[0])
         rows = tbl.findall("w:tr", NS)
+    if not rows:
+        return
 
+    ncols = max(len(r.findall("w:tc", NS)) for r in rows)
     is_colophon = meta_style in ("colophon_minimal", "colophon_ivory", "colophon_editorial")
-    col0_w = max(2350, int(content_w * 0.27)) if is_colophon else max(2550, int(content_w * 0.27))
-    col1_w = content_w - col0_w
-    widths = [col0_w, col1_w]
+    is_card = meta_style in ("business_card", "briefing_strip")
+    if ncols == 4:
+        lbl_w = max(1400, int(content_w * 0.16))
+        val_w = (content_w - 2 * lbl_w) // 2
+        widths = [lbl_w, val_w, lbl_w, content_w - 2 * lbl_w - val_w]
+    elif ncols == 2:
+        col0_w = max(2200, int(content_w * (0.24 if is_card else 0.27)))
+        widths = [col0_w, content_w - col0_w]
+    else:
+        eq = content_w // max(1, ncols)
+        widths = [eq] * ncols
+        widths[-1] += content_w - sum(widths)
 
     tblpr = get_or_create(tbl, "w:tblPr", insert_first=True)
     remove_children(tblpr, ["w:tblStyle", "w:tblW", "w:jc", "w:tblBorders", "w:tblLayout", "w:tblCellMar", "w:tblLook"])
@@ -1168,17 +1474,23 @@ def _style_meta_table(tbl: ET.Element, theme: dict, content_w: int) -> None:
 
     tbdr = make_el("w:tblBorders")
     if meta_style == "colophon_minimal":
-        # Pure LaTeX colophon: whisper top/bottom hairlines, ZERO inner lines or shading!
         set_border_side(tbdr, "top", val="single", sz=4, color="CBD5E1")
         set_border_side(tbdr, "bottom", val="single", sz=4, color="CBD5E1")
         set_border_side(tbdr, "insideH", val="none")
     elif meta_style == "colophon_ivory":
-        # Warm ivory unified paper strip, zero internal gridlines
         set_border_side(tbdr, "top", val="single", sz=6, color="D8CFC2")
         set_border_side(tbdr, "bottom", val="single", sz=6, color="D8CFC2")
         set_border_side(tbdr, "insideH", val="none")
     elif meta_style == "colophon_editorial":
         set_border_side(tbdr, "top", val="none")
+        set_border_side(tbdr, "bottom", val="single", sz=4, color=c["table_rule_light"])
+        set_border_side(tbdr, "insideH", val="single", sz=4, color=c["table_rule_light"])
+    elif meta_style == "business_card":
+        set_border_side(tbdr, "top", val="single", sz=4, color=c["table_rule_mid"])
+        set_border_side(tbdr, "bottom", val="single", sz=4, color=c["table_rule_mid"])
+        set_border_side(tbdr, "insideH", val="single", sz=4, color=c["table_rule_light"])
+    elif meta_style == "briefing_strip":
+        set_border_side(tbdr, "top", val="single", sz=4, color=c["table_rule_light"])
         set_border_side(tbdr, "bottom", val="single", sz=4, color=c["table_rule_light"])
         set_border_side(tbdr, "insideH", val="single", sz=4, color=c["table_rule_light"])
     else:
@@ -1191,6 +1503,20 @@ def _style_meta_table(tbl: ET.Element, theme: dict, content_w: int) -> None:
     set_border_side(tbdr, "insideV", val="none")
     tblpr.append(tbdr)
     tblpr.append(make_el("w:tblLayout", {"w:type": "fixed"}))
+    tblpr.append(
+        make_el(
+            "w:tblLook",
+            {
+                "w:val": "0000",
+                "w:firstRow": "0",
+                "w:lastRow": "0",
+                "w:firstColumn": "0",
+                "w:lastColumn": "0",
+                "w:noHBand": "1",
+                "w:noVBand": "1",
+            },
+        )
+    )
     sort_children(tblpr, TBLPR_ORDER)
 
     remove_children(tbl, ["w:tblGrid"])
@@ -1205,31 +1531,41 @@ def _style_meta_table(tbl: ET.Element, theme: dict, content_w: int) -> None:
         trpr = get_or_create(tr, "w:trPr", insert_first=True)
         remove_children(trpr, ["w:tblHeader"])
         get_or_create(trpr, "w:cantSplit")
+        sort_children(trpr, TRPR_ORDER)
 
         for c_idx, tc in enumerate(tr.findall("w:tc", NS)):
+            is_label_col = (c_idx % 2 == 0) if ncols in (2, 4) else (c_idx == 0)
             tcpr = get_or_create(tc, "w:tcPr", insert_first=True)
             remove_children(tcpr, ["w:tcW", "w:tcBorders", "w:shd", "w:tcMar", "w:vAlign"])
-            tcpr.append(make_el("w:tcW", {"w:w": str(widths[c_idx]), "w:type": "dxa"}))
+            w_val = widths[c_idx] if c_idx < len(widths) else widths[-1]
+            tcpr.append(make_el("w:tcW", {"w:w": str(w_val), "w:type": "dxa"}))
 
             if meta_style == "colophon_minimal":
-                pass  # Pure white paper
+                pass
             elif meta_style in ("colophon_ivory", "colophon_editorial"):
                 tcpr.append(make_el("w:shd", {"w:val": "clear", "w:color": "auto", "w:fill": c["meta_bg"]}))
+            elif is_card:
+                fill_c = c["meta_label_bg"] if is_label_col else c["meta_bg"]
+                if fill_c.upper() != "FFFFFF":
+                    tcpr.append(make_el("w:shd", {"w:val": "clear", "w:color": "auto", "w:fill": fill_c}))
             else:
-                if c_idx == 0:
+                if is_label_col and c["meta_label_bg"].upper() != "FFFFFF":
                     tcpr.append(make_el("w:shd", {"w:val": "clear", "w:color": "auto", "w:fill": c["meta_label_bg"]}))
-                elif is_modern:
+                elif is_modern and c["meta_bg"].upper() != "FFFFFF":
                     tcpr.append(make_el("w:shd", {"w:val": "clear", "w:color": "auto", "w:fill": c["meta_bg"]}))
 
             if meta_style in ("colophon_minimal", "colophon_ivory"):
                 top_m = 105 if is_first else 52
                 bot_m = 105 if is_last else 52
-                left_m = 80 if c_idx == 0 else 150
-                right_m = 110 if c_idx == 0 else 80
+                left_m = 80 if is_label_col else 150
+                right_m = 110 if is_label_col else 80
                 _set_cell_margins(tcpr, top_m, bot_m, left_m, right_m)
                 tcpr.append(make_el("w:vAlign", {"w:val": "top"}))
-            elif meta_style == "colophon_editorial":
-                _set_cell_margins(tcpr, 75, 75, 130, 120)
+            elif meta_style == "briefing_strip":
+                _set_cell_margins(tcpr, 58, 58, 100, 100)
+                tcpr.append(make_el("w:vAlign", {"w:val": "center"}))
+            elif meta_style in ("colophon_editorial", "business_card"):
+                _set_cell_margins(tcpr, 75, 75, 120, 110)
                 tcpr.append(make_el("w:vAlign", {"w:val": "center"}))
             else:
                 _set_cell_margins(tcpr, 92, 92, 130, 120)
@@ -1240,9 +1576,9 @@ def _style_meta_table(tbl: ET.Element, theme: dict, content_w: int) -> None:
             for p in tc.findall("w:p", NS):
                 ppr = get_or_create(p, "w:pPr", insert_first=True)
                 remove_children(ppr, ["w:spacing", "w:ind", "w:jc"])
-                ppr.append(make_el("w:spacing", {"w:before": "0", "w:after": "0", "w:line": "295", "w:lineRule": "auto"}))
+                ppr.append(make_el("w:spacing", {"w:before": "0", "w:after": "0", "w:line": "285", "w:lineRule": "auto"}))
                 ppr.append(make_el("w:ind", {"w:firstLineChars": "0", "w:firstLine": "0"}))
-                ppr.append(make_el("w:jc", {"w:val": label_jc if c_idx == 0 else "left"}))
+                ppr.append(make_el("w:jc", {"w:val": label_jc if is_label_col else "left"}))
                 get_or_create(ppr, "w:kinsoku")
                 get_or_create(ppr, "w:autoSpaceDE")
                 get_or_create(ppr, "w:autoSpaceDN")
@@ -1250,7 +1586,7 @@ def _style_meta_table(tbl: ET.Element, theme: dict, content_w: int) -> None:
 
                 for run in p.findall("w:r", NS):
                     rpr = get_or_create(run, "w:rPr", insert_first=True)
-                    if c_idx == 0:
+                    if is_label_col:
                         if meta_style in ("colophon_minimal", "colophon_ivory"):
                             set_rpr(
                                 rpr,
@@ -1266,11 +1602,11 @@ def _style_meta_table(tbl: ET.Element, theme: dict, content_w: int) -> None:
                                 latin_font=f["latin_heading"],
                                 cjk_font=f["cjk_heading"],
                                 sz=sz["meta_label"],
-                                color=c["subtle_text"] if is_modern or meta_style == "colophon_editorial" else c["heading"],
+                                color=c["subtle_text"] if is_modern or is_card or meta_style == "colophon_editorial" else c["heading"],
                                 bold=True,
                             )
                     else:
-                        highlight_title = r_idx == 0
+                        highlight_title = r_idx == 0 and ncols == 2 and not is_card
                         title_color = c["heading"] if meta_style == "colophon_minimal" else c["accent"]
                         set_rpr(
                             rpr,
@@ -1308,12 +1644,13 @@ def _style_data_table(
     table_w = content_w + 2 * bleed
 
     is_modern = eff_style == "modern_tinted"
+    is_business = eff_style == "business_clean"
     is_grid = eff_style == "grid"
     is_minimal = eff_style == "minimal_rows"
     cell_sz = sz["dense_table"] if is_dense else sz["table"]
     hdr_bg = parse_color(ov["header-bg"]) if "header-bg" in ov else c["table_header_bg"]
     hdr_bold = bool(tbl_cfg.get("header_bold", True))
-    use_zebra = is_modern or bool(tbl_cfg.get("zebra", False))
+    use_zebra = is_modern or is_business or bool(tbl_cfg.get("zebra", False))
 
     split_cells: Set[ET.Element] = set()
     if is_dense:
@@ -1343,7 +1680,7 @@ def _style_data_table(
             col_align.append("center")
         elif num_ratio >= 0.7 or pandoc_jc == "right":
             col_align.append("right")
-        elif ncols <= 3 and col <= 1:
+        elif ncols <= 3 and col <= 1 and max_len <= 12.0:
             col_align.append("center")
         elif col == 1 and max_len <= 11.0 and ncols >= 4:
             col_align.append("center")
@@ -1398,8 +1735,8 @@ def _style_data_table(
         tgrid.append(make_el("w:gridCol", {"w:w": str(w)}))
     tbl.insert(1, tgrid)
 
-    pad_tb = 78 if is_dense else 78
-    pad_lr = 68 if is_dense else 100
+    pad_tb = 90 if is_business else 78
+    pad_lr = 115 if (is_business and not is_dense) else (68 if is_dense else 100)
 
     for r_idx, tr in enumerate(rows):
         is_hdr = r_idx == 0
@@ -1407,6 +1744,7 @@ def _style_data_table(
         get_or_create(trpr, "w:cantSplit")
         if is_hdr:
             get_or_create(trpr, "w:tblHeader")
+        sort_children(trpr, TRPR_ORDER)
 
         for c_idx, tc in enumerate(tr.findall("w:tc", NS)):
             tcpr = get_or_create(tc, "w:tcPr", insert_first=True)
@@ -1846,7 +2184,25 @@ def _polish_images_and_flow(body: ET.Element, theme: dict, content_w: int) -> No
                         set_rpr(rpr_rest, color=theme["colors"]["heading"], bold=True)
                         el.insert(list(el).index(runs[0]) + 1, r_rest)
 
-        if st in ("BodyText", "FirstParagraph", "Normal", "Compact", "TableCaption", "ImageCaption"):
+        if st == "SourceCode":
+            ppr = get_or_create(el, "w:pPr", insert_first=True)
+            get_or_create(ppr, "w:keepLines")
+            ind = get_or_create(ppr, "w:ind")
+            ind.set(qn("w:firstLineChars"), "0")
+            ind.set(qn("w:firstLine"), "0")
+            prev_is_src = idx > 0 and children[idx - 1].tag == qn("w:p") and _p_style(children[idx - 1]) == "SourceCode"
+            next_is_src = (
+                idx + 1 < len(children)
+                and children[idx + 1].tag == qn("w:p")
+                and _p_style(children[idx + 1]) == "SourceCode"
+            )
+            sp = get_or_create(ppr, "w:spacing")
+            sp.set(qn("w:before"), "0" if prev_is_src else "100")
+            sp.set(qn("w:after"), "0" if next_is_src else "120")
+            sp.set(qn("w:line"), "260")
+            sp.set(qn("w:lineRule"), "auto")
+            sort_children(ppr, PPR_ORDER)
+        elif st in ("BodyText", "FirstParagraph", "Normal", "Compact", "TableCaption", "ImageCaption"):
             ppr = get_or_create(el, "w:pPr", insert_first=True)
             get_or_create(ppr, "w:kinsoku")
             get_or_create(ppr, "w:autoSpaceDE")
@@ -1878,10 +2234,38 @@ def polish_docx(
     content_w = page_w - int(pg["margin_left_dxa"]) - int(pg["margin_right_dxa"])
 
     with zipfile.ZipFile(in_docx, "r") as zin, zipfile.ZipFile(out_docx, "w", zipfile.ZIP_DEFLATED) as zout:
+        all_names = zin.namelist()
         for item in zin.infolist():
             data = zin.read(item.filename)
 
-            if item.filename == "word/numbering.xml" and polish_mode != "template-strict":
+            if item.filename == "[Content_Types].xml":
+                data, _ = ensure_content_types_complete(data, all_names)
+
+            elif item.filename == "word/settings.xml":
+                s_root, s_ns = parse_xml(data)
+                remove_children(s_root, ["w:updateFields"])
+                sort_children(s_root, SETTINGS_ORDER)
+                data = serialize_xml(s_root, s_ns)
+
+            elif item.filename == "word/styles.xml":
+                st_root, st_ns = parse_xml(data)
+                changed_st = False
+                for st_el in st_root.findall("w:style", NS):
+                    if sort_children(st_el, STYLE_ORDER):
+                        changed_st = True
+                    rpr_el = st_el.find("w:rPr", NS)
+                    if rpr_el is not None and sort_children(rpr_el, RPR_ORDER):
+                        changed_st = True
+                if changed_st:
+                    data = serialize_xml(st_root, st_ns)
+
+            elif item.filename in ("word/webSettings.xml", "word/theme/theme1.xml"):
+                head = data[:1024]
+                if b"xmlns:ns0=" in head or b"xmlns:ns1=" in head:
+                    x_root, x_ns = parse_xml(data)
+                    data = serialize_xml(x_root, x_ns)
+
+            elif item.filename == "word/numbering.xml" and polish_mode != "template-strict":
                 data = _polish_numbering(data, theme)
 
             elif item.filename == "word/document.xml":
@@ -1895,7 +2279,9 @@ def polish_docx(
                             if cur_val and cur_val in style_remap:
                                 pstyle.set(qn("w:val"), style_remap[cur_val])
 
-                    table_overrides, _directive_paras, landscape_tables = _process_layout_directives(body, theme)
+                    table_overrides, _directive_paras, landscape_tables, meta_marked_tables = _process_layout_directives(
+                        body, theme
+                    )
                     landscape_w = max(page_w, page_h) - int(pg["margin_left_dxa"]) - int(pg["margin_right_dxa"])
 
                     if polish_mode == "template-strict":
@@ -1913,6 +2299,7 @@ def polish_docx(
                             if rows:
                                 trpr = get_or_create(rows[0], "w:trPr", insert_first=True)
                                 get_or_create(trpr, "w:tblHeader")
+                                sort_children(trpr, TRPR_ORDER)
                         _normalize_all_math(body, theme, callout_tables, set(), set(), set())
                     else:
                         callout_tables = _convert_callout_markers(body, theme, content_w)
@@ -1924,7 +2311,7 @@ def polish_docx(
                         for el in body.findall("w:tbl", NS):
                             if el in callout_tables:
                                 continue
-                            if _is_meta_table(el) and el not in table_overrides:
+                            if (el in meta_marked_tables or _is_meta_table(el)) and el not in table_overrides:
                                 _style_meta_table(el, theme, content_w)
                                 meta_tables.add(el)
                             else:

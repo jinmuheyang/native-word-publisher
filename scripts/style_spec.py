@@ -219,7 +219,7 @@ def _deep_merge_raw(dst: dict, src: dict) -> dict:
 
 
 RAW_THEME_SECTIONS: set[str] = {"fonts", "sizes_half_pt", "colors", "typography"}
-THEME_METADATA_KEYS: set[str] = {"name", "display_name", "description"}
+THEME_METADATA_KEYS: set[str] = {"name", "display_name", "scenario", "description"}
 
 HEADING_LEVEL_KEYS: set[str] = {
     "font_cjk",
@@ -229,11 +229,16 @@ HEADING_LEVEL_KEYS: set[str] = {
     "bold",
     "italic",
     "align",
+    "first_line_chars",
     "space_before",
     "space_after",
     "line_spacing",
     "page_break_before",
     "style",
+    "before",
+    "after",
+    "line",
+    "line_rule",
 }
 
 OVERRIDE_SCHEMA: dict[str, set[str]] = {
@@ -478,14 +483,24 @@ def apply_style_overrides(base_theme: dict[str, Any], overrides: dict[str, Any])
                     dst["italic"] = parse_bool(src["italic"])
                 if "align" in src:
                     dst["align"] = str(src["align"]).strip().lower()
+                if "first_line_chars" in src:
+                    dst["first_line_chars"] = parse_first_line_chars(src["first_line_chars"])
                 if "space_before" in src:
                     dst["before"] = parse_length_dxa(src["space_before"])
+                elif "before" in src:
+                    dst["before"] = parse_length_dxa(src["before"])
                 if "space_after" in src:
                     dst["after"] = parse_length_dxa(src["space_after"])
+                elif "after" in src:
+                    dst["after"] = parse_length_dxa(src["after"])
                 if "line_spacing" in src:
                     lv, lr = parse_line_spacing(src["line_spacing"])
                     dst["line"] = lv
                     dst["line_rule"] = lr
+                elif "line" in src:
+                    dst["line"] = int(src["line"])
+                    if "line_rule" in src:
+                        dst["line_rule"] = str(src["line_rule"])
                 if "page_break_before" in src:
                     dst["page_break_before"] = parse_bool(src["page_break_before"])
                 if "style" in src:
@@ -512,7 +527,7 @@ def apply_style_overrides(base_theme: dict[str, Any], overrides: dict[str, Any])
         ot = overrides["table"]
         if "style" in ot:
             st = str(ot["style"]).strip().lower()
-            if st not in ("booktabs", "grid", "minimal_rows", "modern_tinted"):
+            if st not in ("booktabs", "grid", "minimal_rows", "modern_tinted", "business_clean"):
                 raise ValueError(f"Invalid table.style: {ot['style']!r}")
             typo["table_style"] = st
         if "header_bg" in ot:
@@ -567,7 +582,7 @@ def apply_style_overrides(base_theme: dict[str, Any], overrides: dict[str, Any])
                 hf_cfg["header_rule_none"] = False
         if "footer_style" in ohf:
             fs = str(ohf["footer_style"]).strip().lower()
-            if fs not in ("dash_number", "page_of_total", "plain_number", "none"):
+            if fs not in ("dash_number", "page_of_total", "plain_number", "gov_dash_page", "none"):
                 raise ValueError(f"Invalid header_footer.footer_style: {ohf['footer_style']!r}")
             typo["footer_style"] = fs
         if "footer_align" in ohf:

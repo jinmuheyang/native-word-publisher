@@ -14,7 +14,7 @@ Compile both `.svg` and 300 DPI `.png` in one command via Quarto's bundled Typst
 <skill_dir>/scripts/nwp fig-typst <fig.typ> <figures/fig>
 ```
 
-Recommended `journal_pro` Typst preamble so diagram typography matches body text:
+Recommended academic Typst preamble (for `journal_general` / `thesis`) so diagram typography harmonizes with body text:
 
 ```typst
 #set page(width: 180mm, height: auto, margin: 2mm, fill: white)
@@ -23,7 +23,7 @@ Recommended `journal_pro` Typst preamble so diagram typography matches body text
 #show raw: set text(font: ("IBM Plex Mono", "Noto Serif SC"), size: 7.2pt, fill: rgb("#273444"))
 ```
 
-- Keep width within ~165–205 mm (`journal_pro` wide-bleed figure width is ~166 mm) and inspect the rendered PNG before compiling the document.
+- Keep width within ~165–205 mm (`journal_general` wide-bleed figure width is ~166 mm) and inspect the rendered PNG before compiling the document.
 
 ## 2. Data Charts & Plots (matplotlib + `nwp_plot`)
 

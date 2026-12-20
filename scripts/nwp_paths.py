@@ -197,16 +197,55 @@ def rasterize_svg_to_png(svg_path: Path, png_out: Path, width_px: int = 2400) ->
     )
 
 
+DEFAULT_THEME = "business"
+
+THEME_ORDER: list[str] = [
+    "business",
+    "briefing",
+    "gov_official",
+    "thesis",
+    "tech_spec",
+    "journal_general",
+]
+
+# Backward-compatible CLI aliases for legacy v3.0 theme names
+THEME_ALIASES: dict[str, str] = {
+    "journal_pro": "journal_general",
+    "journal": "journal_general",
+    "oxbridge": "journal_general",
+    "academic": "thesis",
+    "editorial": "business",
+    "modern": "tech_spec",
+}
+
+
+def resolve_theme_name(name: str) -> str:
+    """Resolve a theme name or legacy alias to its canonical theme stem."""
+    return THEME_ALIASES.get(name, name)
+
+
+def resolve_theme_path(name: str) -> Path:
+    """Resolve a canonical theme name or legacy alias to its JSON path under resources/themes."""
+    canonical = resolve_theme_name(name)
+    return THEMES_DIR / f"{canonical}.json"
+
+
 def list_theme_paths() -> list[Path]:
-    """Return sorted theme JSON paths from resources/themes."""
+    """Return built-in theme JSON paths ordered by THEME_ORDER (followed by any extra JSONs)."""
     if not THEMES_DIR.exists():
         return []
-    return sorted(THEMES_DIR.glob("*.json"))
+    rank = {name: idx for idx, name in enumerate(THEME_ORDER)}
+    return sorted(THEMES_DIR.glob("*.json"), key=lambda p: (rank.get(p.stem, 999), p.stem))
 
 
-def list_theme_names() -> list[str]:
-    """Return sorted built-in theme names."""
-    return [p.stem for p in list_theme_paths()]
+def list_theme_names(*, include_aliases: bool = False) -> list[str]:
+    """Return built-in theme names (optionally appending legacy CLI aliases)."""
+    names = [p.stem for p in list_theme_paths()]
+    if include_aliases:
+        for alias, target in THEME_ALIASES.items():
+            if target in names and alias not in names:
+                names.append(alias)
+    return names
 
 
 def platform_summary() -> str:

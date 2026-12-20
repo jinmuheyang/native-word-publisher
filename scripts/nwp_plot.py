@@ -41,7 +41,7 @@ def register_local_publication_fonts() -> int:
 
 
 def apply_journal_style(font_size: float = 9.0) -> None:
-    """Apply journal_pro harmonized typography and cross-OS outlined SVG settings."""
+    """Apply harmonized publication typography and cross-OS outlined SVG settings."""
     register_local_publication_fonts()
     plt.rcParams.update(
         {

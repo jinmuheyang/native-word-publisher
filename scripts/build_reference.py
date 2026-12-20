@@ -17,6 +17,8 @@ from ooxml_utils import (
     PPR_ORDER,
     REL_NS,
     SECTPR_ORDER,
+    SETTINGS_ORDER,
+    STYLE_ORDER,
     W_NS,
     get_or_create,
     make_el,
@@ -185,6 +187,28 @@ def _build_footer_xml(theme: dict) -> bytes:
             f'{field_xml("NUMPAGES")}'
             f'<w:r>{rpr_xml}<w:t xml:space="preserve"> —</w:t></w:r>'
         )
+    elif style == "gov_dash_page":
+        # GB/T 9704 official document page number: "— 1 —" in crisp black/ink
+        gov_rpr = (
+            f'<w:rPr>'
+            f'<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" '
+            f'w:cs="Times New Roman" w:eastAsia="SimSun"/>'
+            f'<w:color w:val="{c["ink"]}"/>'
+            f'<w:sz w:val="{sz}"/><w:szCs w:val="{sz}"/>'
+            f'</w:rPr>'
+        )
+        gov_page = (
+            f'<w:r>{gov_rpr}<w:fldChar w:fldCharType="begin"/></w:r>'
+            f'<w:r>{gov_rpr}<w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>'
+            f'<w:r>{gov_rpr}<w:fldChar w:fldCharType="separate"/></w:r>'
+            f'<w:r>{gov_rpr}<w:t>1</w:t></w:r>'
+            f'<w:r>{gov_rpr}<w:fldChar w:fldCharType="end"/></w:r>'
+        )
+        inner = (
+            f'<w:r>{gov_rpr}<w:t xml:space="preserve">— </w:t></w:r>'
+            f'{gov_page}'
+            f'<w:r>{gov_rpr}<w:t xml:space="preserve"> —</w:t></w:r>'
+        )
     elif style == "plain_number":
         inner = field_xml("PAGE")
     else:
@@ -269,6 +293,7 @@ def _update_settings_xml(xml_bytes: bytes, theme: dict) -> bytes:
         if mf is not None:
             mf.set(qn("m:val"), theme["fonts"]["math"])
 
+    sort_children(root, SETTINGS_ORDER)
     return serialize_xml(root, declared)
 
 
@@ -299,9 +324,6 @@ def _configure_para_style(
     line_rule: str = "auto",
     cjk_polish: bool = True,
 ) -> None:
-    rpr = get_or_create(style_el, "w:rPr")
-    set_rpr(rpr, latin_font=latin_font, cjk_font=cjk_font, sz=sz, color=color, bold=bold, italic=italic)
-
     ppr = get_or_create(style_el, "w:pPr")
     remove_children(
         ppr,
@@ -331,6 +353,10 @@ def _configure_para_style(
         ppr.append(make_el("w:ind", {"w:firstLineChars": "0", "w:firstLine": "0"}))
     ppr.append(make_el("w:jc", {"w:val": jc}))
     sort_children(ppr, PPR_ORDER)
+
+    rpr = get_or_create(style_el, "w:rPr")
+    set_rpr(rpr, latin_font=latin_font, cjk_font=cjk_font, sz=sz, color=color, bold=bold, italic=italic)
+    sort_children(style_el, STYLE_ORDER)
 
 
 def _apply_heading_border(style_el: ET.Element, style_kind: str, c: dict) -> None:
@@ -436,7 +462,11 @@ def _update_styles_xml(xml_bytes: bytes, theme: dict) -> bytes:
         )
 
     # 3. Headings 1..4 with full independent overrides
-    h1_default_jc = "left" if t["masthead_style"] in ("modern_left", "editorial_left") else "center"
+    h1_default_jc = (
+        "left"
+        if t["masthead_style"] in ("modern_left", "editorial_left", "business_bar", "briefing_compact")
+        else "center"
+    )
     heading_specs = [
         ("Heading1", "h1", sz["title"], c["heading"], 260, 0, 80, h1_default_jc, "plain"),
         ("Heading2", "h2", sz["h2"], c["heading"], 250, t["h2_before"], t["h2_after"], "left", t["h2_style"]),
@@ -460,6 +490,7 @@ def _update_styles_xml(xml_bytes: bytes, theme: dict) -> bytes:
             bold=ov.get("bold", True),
             italic=ov.get("italic", False),
             jc=ov.get("align", def_jc),
+            first_line_chars=int(ov.get("first_line_chars", 0)),
             keep_next=True,
             keep_lines=True,
             page_break_before=bool(ov.get("page_break_before", False)),
@@ -527,7 +558,7 @@ def _update_styles_xml(xml_bytes: bytes, theme: dict) -> bytes:
             cjk_polish=False,
         )
 
-    # 5. Inline code (VerbatimChar)
+    # 5. Inline code (VerbatimChar) & fenced code blocks (SourceCode)
     st_verb = _style_by_id(root, "VerbatimChar")
     if st_verb is not None:
         rpr = get_or_create(st_verb, "w:rPr")
@@ -539,6 +570,41 @@ def _update_styles_xml(xml_bytes: bytes, theme: dict) -> bytes:
             color=c["code_text"],
             shading=c["code_bg"] if t.get("code_pill") else None,
         )
+
+    st_src = _style_by_id(root, "SourceCode")
+    if st_src is None:
+        st_src = make_el("w:style", {"w:type": "paragraph", "w:customStyle": "1", "w:styleId": "SourceCode"})
+        st_src.append(make_el("w:name", {"w:val": "Source Code"}))
+        st_src.append(make_el("w:basedOn", {"w:val": "Normal"}))
+        root.append(st_src)
+    _configure_para_style(
+        st_src,
+        latin_font=f["code_latin"],
+        cjk_font=f["code_cjk"],
+        sz=sz["code"],
+        color=c["ink"],
+        line=260,
+        before=0,
+        after=0,
+        jc="left",
+        first_line_chars=0,
+        keep_lines=True,
+        cjk_polish=False,
+    )
+    src_ppr = get_or_create(st_src, "w:pPr")
+    src_ind = get_or_create(src_ppr, "w:ind")
+    src_ind.attrib.clear()
+    src_ind.set(qn("w:left"), "160")
+    src_ind.set(qn("w:right"), "120")
+    src_ind.set(qn("w:firstLineChars"), "0")
+    src_ind.set(qn("w:firstLine"), "0")
+    src_bdr = get_or_create(src_ppr, "w:pBdr")
+    set_border_side(src_bdr, "left", val="single", sz=12, color=c["header_rule"], space=8)
+    remove_children(src_ppr, ["w:shd"])
+    if c["code_bg"].upper() != "FFFFFF":
+        src_ppr.append(make_el("w:shd", {"w:val": "clear", "w:color": "auto", "w:fill": c["code_bg"]}))
+    sort_children(src_ppr, PPR_ORDER)
+    sort_children(st_src, STYLE_ORDER)
 
     return serialize_xml(root, declared)
 
@@ -566,6 +632,9 @@ def build_reference_docx(theme_path: Path, out_path: Path) -> Path:
                     data = _update_settings_xml(data, theme)
                 elif item.filename == "word/styles.xml":
                     data = _update_styles_xml(data, theme)
+                elif item.filename == "word/webSettings.xml":
+                    ws_root, ws_ns = parse_xml(data)
+                    data = serialize_xml(ws_root, ws_ns)
                 elif item.filename == "[Content_Types].xml":
                     root, declared = parse_xml(data)
                     existing = {el.get("PartName") for el in root}

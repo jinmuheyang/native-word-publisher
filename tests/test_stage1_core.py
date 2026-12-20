@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -51,9 +52,11 @@ class TestPortabilityHygiene(unittest.TestCase):
 
         res_th = subprocess.run([str(NWP_BIN), "themes", "--json"], capture_output=True, text=True, check=True)
         themes = json.loads(res_th.stdout)
-        names = {t["name"] for t in themes}
-        self.assertIn("journal_pro", names)
-        self.assertEqual(len(themes), 6)
+        names = [t["name"] for t in themes]
+        self.assertEqual(
+            names,
+            ["business", "briefing", "gov_official", "thesis", "tech_spec", "journal_general"],
+        )
 
 
 class TestBuildFillVerify(unittest.TestCase):
@@ -95,7 +98,7 @@ class TestBuildFillVerify(unittest.TestCase):
                     "--compiler",
                     "pandoc",
                     "--theme",
-                    "journal_pro",
+                    "journal_general",
                     "--subtitle",
                     "Unit Test Subtitle",
                     "--header-left",
@@ -350,7 +353,17 @@ class TestBuildFillVerify(unittest.TestCase):
             hdr_svg_docx = tdir / "hdr_svg.docx"
             with zipfile.ZipFile(ok_out, "r") as zin, zipfile.ZipFile(hdr_svg_docx, "w") as zout:
                 for item in zin.infolist():
-                    zout.writestr(item, zin.read(item.filename))
+                    data = zin.read(item.filename)
+                    if item.filename == "[Content_Types].xml":
+                        ct_txt = data.decode("utf-8").replace(
+                            "</Types>",
+                            '<Default Extension="png" ContentType="image/png"/>'
+                            '<Override PartName="/word/header9.xml" '
+                            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>'
+                            "</Types>",
+                        )
+                        data = ct_txt.encode("utf-8")
+                    zout.writestr(item, data)
                 zout.writestr("word/media/hdr_logo.svg", b'<svg xmlns="http://www.w3.org/2000/svg"/>')
                 zout.writestr("word/media/hdr_logo.png", (figs / "second.png").read_bytes())
                 zout.writestr(
@@ -439,6 +452,205 @@ class TestBuildFillVerify(unittest.TestCase):
             )
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("missing_chart.png", res.stderr)
+
+    def test_verify_and_sanitize_catch_word_unreadable_content_defects(self) -> None:
+        """Verify OPC ContentTypes, OOXML schema ordering, drawing IDs, table invariants, and `nwp sanitize`."""
+        from PIL import Image
+        from ooxml_utils import make_el, sanitize_docx_bytes
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            md = tdir / "doc.md"
+            md.write_text(
+                "# 零弹窗严格合规测试\n\n"
+                "| 项目 | 内容 |\n|---|---|\n| 作者 | 测试 |\n\n"
+                "> 摘要块。\n\n"
+                "## 一、数据表\n\n"
+                "| 列A | 列B |\n|---|---|\n| 1 | 2 |\n\n"
+                ": 表 1 对比表（测试条件：验证表底注与严格 OOXML 节点顺序）\n",
+                encoding="utf-8",
+            )
+            clean_docx = tdir / "clean.docx"
+            subprocess.run(
+                [str(NWP_BIN), "build", str(md), "--compiler", "pandoc", "--out", str(clean_docx)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            # Fresh nwp build must pass verify AND require zero sanitizer repairs
+            clean_rep = verify_docx(clean_docx)
+            self.assertTrue(clean_rep["ok"], clean_rep)
+            _, clean_heal = sanitize_docx_bytes(clean_docx)
+            self.assertEqual(clean_heal["healed_total"], 0, clean_heal)
+
+            # Inject the exact combination of defects that causes Word's "unreadable content" recovery popup
+            broken_docx = tdir / "broken_unreadable.docx"
+            logo_path = tdir / "logo.png"
+            Image.new("RGB", (32, 32), color=(27, 54, 93)).save(logo_path)
+            logo_bytes = logo_path.read_bytes()
+
+            with zipfile.ZipFile(clean_docx, "r") as zin, zipfile.ZipFile(broken_docx, "w") as zout:
+                for item in zin.infolist():
+                    data = zin.read(item.filename)
+                    if item.filename == "word/styles.xml":
+                        sr, sns = parse_xml(data)
+                        st = sr.find(f".//{{{W_NS}}}style[@{{{W_NS}}}styleId='Normal']")
+                        self.assertIsNotNone(st)
+                        ppr = st.find(f"{{{W_NS}}}pPr")
+                        rpr = st.find(f"{{{W_NS}}}rPr")
+                        self.assertIsNotNone(ppr)
+                        self.assertIsNotNone(rpr)
+                        # Swap pPr after rPr (violates CT_Style)
+                        st.remove(ppr)
+                        st.append(ppr)
+                        data = serialize_xml(sr, sns)
+                    elif item.filename == "word/settings.xml":
+                        sr, sns = parse_xml(data)
+                        sr.append(make_el("w:embedTrueTypeFonts"))
+                        sr.append(make_el("w:updateFields", {"w:val": "true"}))
+                        data = serialize_xml(sr, sns)
+                    elif item.filename == "word/document.xml":
+                        dr, dns = parse_xml(data)
+                        # Out-of-order tblBorders + duplicate drawing IDs + empty trailing cell without w:p
+                        tbdr = dr.find(f".//{{{W_NS}}}tblBorders")
+                        self.assertIsNotNone(tbdr)
+                        top = tbdr.find(f"{{{W_NS}}}top")
+                        if top is not None:
+                            tbdr.remove(top)
+                            tbdr.append(top)
+                        body = dr.find(f"{{{W_NS}}}body")
+                        dup_p = ET.fromstring(
+                            '<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                            'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+                            'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+                            '<w:r><w:drawing><wp:inline><wp:docPr id="9901" name="D1"/>'
+                            '<pic:cNvPr id="9901" name="P1"/></wp:inline></w:drawing></w:r></w:p>'
+                        )
+                        body.insert(0, dup_p)
+                        data = serialize_xml(dr, dns)
+                    zout.writestr(item, data)
+                # Inject PNG and custom header XML WITHOUT registering in [Content_Types].xml
+                zout.writestr("word/media/injected_logo.png", logo_bytes)
+                zout.writestr(
+                    "word/header_custom.xml",
+                    b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                    b'<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p/></w:hdr>',
+                )
+
+            bad_rep = verify_docx(broken_docx)
+            self.assertFalse(bad_rep["ok"])
+            failed = {c["name"] for c in bad_rep["checks"] if not c["ok"]}
+            self.assertTrue(
+                {
+                    "all_parts_have_content_type",
+                    "ooxml_schema_order",
+                    "drawing_ids_unique",
+                    "no_update_fields_prompt",
+                }.issubset(failed),
+                failed,
+            )
+
+            # `nwp sanitize` must repair all defects cleanly so `verify_docx` passes
+            healed_docx = tdir / "healed.docx"
+            res_san = subprocess.run(
+                [str(NWP_BIN), "sanitize", str(broken_docx), "--out", str(healed_docx), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            san_info = json.loads(res_san.stdout)
+            self.assertGreaterEqual(san_info["healed_total"], 5, san_info)
+            self.assertIn("Default:png=image/png", san_info["content_types_added"])
+            healed_rep = verify_docx(healed_docx)
+            self.assertTrue(healed_rep["ok"], healed_rep)
+
+    def test_all_six_practical_presets_and_legacy_aliases(self) -> None:
+        """Build all 6 practical themes + legacy aliases and verify 0 OOXML defects & scenario features."""
+        from doc_inspect import inspect_docx
+        from ooxml_utils import sanitize_docx_bytes
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            rich_md = tdir / "sample.md"
+            rich_md.write_text(
+                "# 项目实施方案与评审材料\n\n"
+                "::: {.meta}\n"
+                "| | | | |\n|---|---|---|---|\n"
+                "| 负责部门 | 架构部 | 版本日期 | 2026-12-20 |\n"
+                "| 负责人 | 张明 | 状态 | 正式发布 |\n"
+                ":::\n\n"
+                "> **核心摘要**：本方案围绕跨平台 Word 原生排版引擎展开。\n\n"
+                "## 一、核心方案设计\n\n"
+                "系统支持精确公式 $E = mc^2$ 与多列表格展示。\n\n"
+                "```python\n"
+                "def hello(name: str) -> str:\n"
+                "    return f'Hello, {name}'\n"
+                "```\n\n"
+                "::: {.warning title=\"注意事项\"}\n"
+                "请勿跳过自动化完整性门禁校验。\n"
+                ":::\n\n"
+                "| 指标 | 基线 | 目标 |\n|---|---:|---:|\n| 延迟 | 120ms | 18ms |\n\n"
+                ": 表 1 核心指标对比（测试环境：本地离线单元测试自动化校验环境）\n\n"
+                "::: {.signature}\n"
+                "技术委员会\n\n"
+                "2026 年 12 月 20 日\n"
+                ":::\n",
+                encoding="utf-8",
+            )
+
+            cases = [
+                ("business", ["--kicker", "Q4 PROPOSAL", "--subtitle", "企业级方案交付"]),
+                ("briefing", ["--kicker", "WEEKLY BRIEF"]),
+                ("gov_official", ["--kicker", "XX单位文件", "--subtitle", "X字〔2026〕12号"]),
+                ("thesis", ["--subtitle", "硕士学位论文开题报告"]),
+                ("tech_spec", ["--kicker", "RFC-042", "--subtitle", "System Architecture"]),
+                ("journal_general", ["--subtitle", "Working Paper"]),
+                # Legacy aliases must remain functional in CLI
+                ("journal_pro", []),
+                ("modern", []),
+            ]
+
+            for theme_arg, extra_flags in cases:
+                out_docx = tdir / f"out_{theme_arg}.docx"
+                res = subprocess.run(
+                    [str(NWP_BIN), "build", str(rich_md), "--compiler", "pandoc", "--theme", theme_arg, *extra_flags, "--out", str(out_docx)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                rep = verify_docx(out_docx)
+                self.assertTrue(rep["ok"], f"verify failed for {theme_arg}: {rep}")
+                _, heal = sanitize_docx_bytes(out_docx)
+                self.assertEqual(heal["healed_total"], 0, f"non-zero sanitizer repairs for {theme_arg}: {heal}")
+                aud = inspect_docx(out_docx, audit=True)["audit"]
+                self.assertTrue(aud["ok"], f"audit failed for {theme_arg}: {aud}")
+
+                with zipfile.ZipFile(out_docx, "r") as zf:
+                    doc_xml = zf.read("word/document.xml").decode("utf-8")
+                    styles_xml = zf.read("word/styles.xml").decode("utf-8")
+                    ftr_xml = zf.read("word/footer1.xml").decode("utf-8")
+                    if theme_arg == "business":
+                        self.assertIn('w:fill="1B365D"', doc_xml)
+                        self.assertIn('w:fill="FFFBEB"', doc_xml)  # .warning callout
+                    elif theme_arg == "gov_official":
+                        self.assertIn('w:color w:val="CC0000"', doc_xml)  # redhead agency header & divider
+                        self.assertIn("XX单位文件", doc_xml)
+                        self.assertIn("X字〔2026〕12号", doc_xml)
+                        self.assertIn('w:line="560"', styles_xml)
+                        self.assertIn('w:lineRule="exact"', styles_xml)
+                        self.assertIn("PAGE", ftr_xml)
+                        self.assertNotIn("NUMPAGES", ftr_xml)  # gov_dash_page shows — PAGE — only
+                    elif theme_arg == "thesis":
+                        self.assertIn('w:eastAsia="SimSun"', styles_xml)
+                        self.assertIn('w:eastAsia="SimHei"', styles_xml)
+                        self.assertIn('w:line="440"', styles_xml)
+                    elif theme_arg == "tech_spec":
+                        self.assertIn('w:styleId="SourceCode"', styles_xml)
+                        self.assertIn('w:fill="FFFBEB"', doc_xml)
+                    elif theme_arg == "journal_pro":
+                        self.assertIn("resolved to 'journal_general'", res.stdout)
+                    elif theme_arg == "modern":
+                        self.assertIn("resolved to 'tech_spec'", res.stdout)
 
 
 if __name__ == "__main__":

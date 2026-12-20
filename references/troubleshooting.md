@@ -9,6 +9,7 @@ Run diagnostics first to inspect Python, packages, Quarto/Pandoc, LibreOffice, P
 ## Microsoft Word Export & Sandbox Issues (macOS)
 
 - **AppleEvents blocked inside sandbox**: keep `build`, `fill`, `verify` sandboxed, and retry only `nwp export` with `BypassSandbox: true`.
+- **Word pops "发现无法读取的内容 / Word found unreadable content"**: caused by OPC/OOXML structural defects (most commonly a media file like `.png` or custom `header_*.xml` injected without a matching `[Content_Types].xml` `<Default>`/`<Override>`, out-of-order OOXML elements such as `<w:rPr>` before `<w:pPr>` in `styles.xml` or misordered `tblBorders`/`tcMar`/`trPr`/`settings`, or duplicate `wp:docPr`/`pic:cNvPr` IDs). Run `<skill_dir>/scripts/nwp verify <doc.docx>` to pinpoint the defect and `<skill_dir>/scripts/nwp sanitize <doc.docx>` to repair it in-place (`nwp export` also auto-heals the staged copy before opening Word).
 - **Word pops a "Grant File Access" dialog**: `word_export.py` resolves staging directories in order:
   1. `--stage-dir <dir>` or `$NWP_STAGE_DIR`
   2. `<skill_dir>/_word_stage` (default, gitignored, removed cleanly when uninstalling the skill)
@@ -29,4 +30,5 @@ Run diagnostics first to inspect Python, packages, Quarto/Pandoc, LibreOffice, P
 - **`no_sentinels` failed**: an unmatched `@@CALLOUT` or `@@NWP_` marker survived post-processing — check malformed nested blockquotes or fenced Divs in the Markdown source.
 - **`no_update_fields_prompt` or `no_dirty_fields` failed**: `w:updateFields` in `word/settings.xml` or `w:fldChar[@w:dirty="true"]` in `word/document.xml` (which triggers Word's modal "update fields?" dialog on open) is present. Rebuild with `nwp build` or sanitize through `nwp export`.
 - **`expect_svg_count` or `svg_dual_track_consistent` failed**: confirm every vector figure has a matching `.svg` file next to the referenced image path.
+- **`all_parts_have_content_type`, `ooxml_schema_order`, `drawing_ids_unique`, or `table_structure_valid` failed**: run `<skill_dir>/scripts/nwp sanitize <doc.docx>` to repair missing `[Content_Types].xml` declarations, ECMA-376 child-element ordering, duplicate drawing IDs, or cells missing trailing `<w:p>` before opening in Microsoft Word.
 - **`rels_targets_exist` or `drawing_rids_valid` failed**: inspect reported relationship IDs before opening in Word.

@@ -24,7 +24,19 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from nwp_paths import IS_MACOS, OFFICE_TMP_ROOT, SKILL_STAGE_DIR, WORD_APPLESCRIPT, default_fallback_stage_dir
-from ooxml_utils import CT_NS, W_NS, get_or_create, parse_xml, qn, remove_children, serialize_xml
+from ooxml_utils import (
+    CT_NS,
+    SETTINGS_ORDER,
+    W_NS,
+    ensure_content_types_complete,
+    get_or_create,
+    parse_xml,
+    qn,
+    remove_children,
+    sanitize_docx_bytes,
+    serialize_xml,
+    sort_children,
+)
 
 
 def _strip_dirty_fields(xml_bytes: bytes) -> bytes:
@@ -41,36 +53,34 @@ def _strip_dirty_fields(xml_bytes: bytes) -> bytes:
     return serialize_xml(root, ns) if changed else xml_bytes
 
 
-def _stage_without_update_prompt(src: Path, dst: Path) -> None:
-    """Copy src -> dst in-place (preserving inode) while stripping `w:updateFields`
-    and `w:fldChar[@w:dirty]` so Microsoft Word never pops the interactive 'update fields?' dialog.
+def _stage_without_update_prompt(src: Path, dst: Path) -> dict:
+    """Copy src -> dst in-place (preserving inode) while sanitizing OPC Content_Types,
+    OOXML child ordering, drawing IDs, `w:updateFields`, and `w:fldChar[@w:dirty]` so
+    Microsoft Word never pops 'unreadable content' or 'update fields?' modal dialogs.
     """
-    buf = io.BytesIO()
-    with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
-        for item in zin.infolist():
-            data = zin.read(item.filename)
-            if item.filename == "word/settings.xml":
-                s_root, s_ns = parse_xml(data)
-                remove_children(s_root, ["w:updateFields"])
-                data = serialize_xml(s_root, s_ns)
-            elif item.filename == "word/document.xml" or (
-                item.filename.startswith(("word/header", "word/footer")) and item.filename.endswith(".xml")
-            ):
-                data = _strip_dirty_fields(data)
-            zout.writestr(item, data)
+    sanitized_bytes, heal_report = sanitize_docx_bytes(src, strip_update_prompts=True)
     with open(dst, "wb") as fh:
-        fh.write(buf.getvalue())
+        fh.write(sanitized_bytes)
+    if IS_MACOS:
+        subprocess.run(
+            ["xattr", "-d", "com.apple.quarantine", str(dst)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    return heal_report
 
 
 def _transplant_embedded_fonts(clean_docx: Path, word_saved_docx: Path, out_docx: Path) -> int:
-    """Copy Word's subsetted TrueType font parts into our clean OOXML package so we keep
+    """Copy Word's subsetted TrueType font parts into our sanitized OOXML package so we keep
     BOTH native embedded fonts AND untouched custom OOXML / vector asvg:svgBlip SVGs.
     """
+    sanitized_clean_bytes, _ = sanitize_docx_bytes(clean_docx, strip_update_prompts=True)
     with zipfile.ZipFile(word_saved_docx, "r") as zw:
         font_files = [n for n in zw.namelist() if n.startswith("word/fonts/")]
         if not font_files:
             if clean_docx != out_docx:
-                shutil.copy2(clean_docx, out_docx)
+                out_docx.write_bytes(sanitized_clean_bytes)
             return 0
         ft_xml = zw.read("word/fontTable.xml")
         ft_rels = (
@@ -81,8 +91,13 @@ def _transplant_embedded_fonts(clean_docx: Path, word_saved_docx: Path, out_docx
         font_blobs = {n: zw.read(n) for n in font_files}
 
     tmp_out = out_docx.with_suffix(".emb_tmp.docx")
-    with zipfile.ZipFile(clean_docx, "r") as zin, zipfile.ZipFile(tmp_out, "w", zipfile.ZIP_DEFLATED) as zout:
+    with zipfile.ZipFile(io.BytesIO(sanitized_clean_bytes), "r") as zin, zipfile.ZipFile(
+        tmp_out, "w", zipfile.ZIP_DEFLATED
+    ) as zout:
         has_ft_rels = "word/_rels/fontTable.xml.rels" in zin.namelist()
+        final_names = [n for n in zin.namelist() if not n.startswith("word/fonts/")] + list(font_blobs.keys())
+        if ft_rels is not None and not has_ft_rels:
+            final_names.append("word/_rels/fontTable.xml.rels")
         for item in zin.infolist():
             if item.filename.startswith("word/fonts/"):
                 continue
@@ -100,6 +115,7 @@ def _transplant_embedded_fonts(clean_docx: Path, word_saved_docx: Path, out_docx
                 remove_children(s_root, ["w:updateFields"])
                 get_or_create(s_root, "w:embedTrueTypeFonts")
                 get_or_create(s_root, "w:saveSubsetFonts")
+                sort_children(s_root, SETTINGS_ORDER)
                 data = serialize_xml(s_root, s_ns)
             elif item.filename == "[Content_Types].xml":
                 ct_root, ct_ns = parse_xml(data)
@@ -117,7 +133,7 @@ def _transplant_embedded_fonts(clean_docx: Path, word_saved_docx: Path, out_docx
                         d_el.set("Extension", ext)
                         d_el.set("ContentType", ctype)
                         ct_root.insert(0, d_el)
-                data = serialize_xml(ct_root, ct_ns)
+                data, _ = ensure_content_types_complete(serialize_xml(ct_root, ct_ns), final_names)
             zout.writestr(item, data)
 
         if ft_rels is not None and not has_ft_rels:
@@ -194,7 +210,17 @@ def export_via_word_silent(
     staged_pdf = stage_dir / "stage_out.pdf"
     staged_emb = stage_dir / "stage_emb.docx"
 
-    _stage_without_update_prompt(in_docx, staged_in)
+    heal_report = _stage_without_update_prompt(in_docx, staged_in)
+    if heal_report.get("healed_total", 0) > 0:
+        details = {k: v for k, v in heal_report.items() if k != "healed_total" and v}
+        print(
+            f"[WARN] Auto-healed {heal_report['healed_total']} OPC/OOXML defect(s) before Word open: {details}. "
+            + (
+                "Font-embedded output will inherit these repairs."
+                if embed_fonts_out_docx is not None
+                else f"Run `nwp sanitize {in_docx}` so opening the source .docx directly in Word is also popup-free."
+            )
+        )
 
     result = {
         "pdf": None,
@@ -202,6 +228,7 @@ def export_via_word_silent(
         "embedded_font_count": 0,
         "stage_mode": mode,
         "stage_dir": str(stage_dir),
+        "healed_in_staging": heal_report["healed_total"],
     }
 
     cmd = [

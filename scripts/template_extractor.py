@@ -16,7 +16,7 @@ from typing import Any
 import xml.etree.ElementTree as ET
 
 from doc_patch import _replace_text_in_para
-from nwp_paths import THEMES_DIR
+from nwp_paths import resolve_theme_path
 from ooxml_utils import (
     CT_NS,
     NS,
@@ -24,6 +24,8 @@ from ooxml_utils import (
     R_NS,
     REL_NS,
     SECTPR_ORDER,
+    SETTINGS_ORDER,
+    STYLE_ORDER,
     W_NS,
     get_or_create,
     make_el,
@@ -119,6 +121,7 @@ def _ensure_pandoc_bridge_styles(
             cjk_font=direct_body.get("font_cjk") if existing_rf is None else None,
             sz=direct_body.get("size_half_pt") if existing_sz is None else None,
         )
+        sort_children(b_st, STYLE_ORDER)
 
     for pandoc_sid, role in PANDOC_TO_ROLE.items():
         target_sid = style_map.get(role)
@@ -136,7 +139,7 @@ def _ensure_pandoc_bridge_styles(
 
 def _derive_theme_from_analysis(analysis: dict[str, Any]) -> dict[str, Any]:
     """Build a compatible theme dictionary reflecting the user template's true fonts, sizes, and page setup."""
-    base = json.loads((THEMES_DIR / "journal_pro.json").read_text(encoding="utf-8"))
+    base = json.loads(resolve_theme_path("journal_general").read_text(encoding="utf-8"))
     pg = analysis["page"]
     base["name"] = "extracted_template"
     base["display_name"] = f"Extracted from {Path(analysis['file']).name}"
@@ -223,6 +226,7 @@ def extract_template_pack(template_path: Path, out_dir: Path) -> dict[str, Any]:
             elif item.filename == "word/settings.xml":
                 s_root, s_ns = parse_xml(data)
                 remove_children(s_root, ["w:updateFields"])
+                sort_children(s_root, SETTINGS_ORDER)
                 data = serialize_xml(s_root, s_ns)
             elif item.filename == "word/styles.xml":
                 data = _ensure_pandoc_bridge_styles(data, style_map, direct_body)
@@ -369,6 +373,7 @@ def apply_overrides_to_reference_docx(
                             remove_children(ppr, ["w:jc"])
                             ppr.append(make_el("w:jc", {"w:val": eff["typography"]["body_align"]}))
                         sort_children(ppr, PPR_ORDER)
+                        sort_children(st, STYLE_ORDER)
 
                 if "headings" in overrides:
                     oh = overrides["headings"]
@@ -412,6 +417,7 @@ def apply_overrides_to_reference_docx(
                                 if hv["page_break_before"]:
                                     ppr.append(make_el("w:pageBreakBefore"))
                             sort_children(ppr, PPR_ORDER)
+                            sort_children(st, STYLE_ORDER)
                 data = serialize_xml(s_root, s_ns)
 
             zout.writestr(item, data)

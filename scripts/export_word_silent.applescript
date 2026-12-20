@@ -27,15 +27,37 @@ on run argv
             set prevAlerts to display alerts
             set display alerts to alerts none
         end try
+        -- Close any stale staging document left open by an interrupted prior run
+        try
+            set existingDocs to every document
+            repeat with d in existingDocs
+                set dName to name of d
+                if dName is inName or (embName is not "" and dName is embName) then
+                    close d saving no
+                end if
+            end repeat
+        end try
         -- Pass POSIX file object (not plain text path) so macOS attaches sandbox file token.
         -- Open the staging copy writable (closed with `saving no`) so Word can refresh TOC and fields.
         try
             open inputFile without add to recent files
         on error
-            open file name inputPosix without add to recent files
+            open file name inputPosix without confirm conversions and add to recent files
         end try
         delay 0.6
-        set doc to active document
+        set doc to missing value
+        try
+            set openedDocs to every document
+            repeat with d in openedDocs
+                if (name of d) is inName then
+                    set doc to d
+                    exit repeat
+                end if
+            end repeat
+        end try
+        if doc is missing value then
+            set doc to active document
+        end if
 
         -- Use 1-based index specifiers (Word's AppleEvent bridge rejects list-item references from `repeat with x in ...`)
         try

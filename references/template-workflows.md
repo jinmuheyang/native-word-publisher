@@ -78,3 +78,17 @@ Key behaviors:
    ```
 2. Inspect the PNGs in `/tmp/nwp_pdf_ref` via `read_file` to check visual details that PDF metadata alone cannot capture (heading colors, rules/underlines, indent, table style, header/footer layout), and refine `candidate_override.json`.
 3. Build with `nwp build <input.md> --style-override candidate_override.json --out <output.docx>`, export, and visually compare against the sample PDF pages.
+
+---
+
+## Workflow D: Named Journal, Conference, or University Template Lookup
+
+When the user targets a specific journal, conference, or institution (e.g., IEEE Transactions, Elsevier, Nature, Springer, 计算机学报, or a specific university thesis format) without uploading a template file:
+
+1. **Offer both paths clearly**:
+   - **Upload local template**: the user uploads the official `.docx` / `.dotx` template or reference `.pdf` directly.
+   - **Fetch from official website**: with user approval before external downloads, locate the publisher/journal/university's official Author Guidelines page, download its official Word template (`.docx`/`.dotx`) or formatting guide PDF into the project workspace, and inspect it.
+2. **Route into `nwp analyze`**:
+   - Official `.docx`/`.dotx` obtained → follow **Workflow A** (`--from-template`, `--keep-frontmatter`, `--strip-md-heading-nums`).
+   - Official sample `.pdf` obtained → follow **Workflow C** (`--emit-override` + visual comparison).
+   - No official Word template publicly distributed → start from `--theme journal_general` (or `--theme thesis`) and encode the journal's official author guidelines (margins, fonts, sizes, line spacing, heading hierarchy, reference style) into a reusable `--style-override` JSON.

@@ -21,6 +21,7 @@ from urllib.request import url2pathname
 
 from build_reference import build_reference_docx
 from nwp_paths import (
+    DEFAULT_THEME,
     SEMANTIC_LUA_FILTER,
     THEMES_DIR,
     find_pandoc_cmd,
@@ -31,6 +32,8 @@ from nwp_paths import (
     rasterize_svg_to_png,
     render_pdf_previews,
     resolve_pdf_engine,
+    resolve_theme_name,
+    resolve_theme_path,
 )
 from polish_docx import polish_docx
 from shell_assembler import fill_template, prepend_cover_and_toc
@@ -413,7 +416,10 @@ def build_document(
                 for k in ("BodyText", "FirstParagraph", "Compact"):
                     style_remap[k] = nwp_normal_body_sid
         else:
-            theme_path = theme_json if theme_json is not None else (THEMES_DIR / f"{theme_name}.json")
+            canonical_theme = resolve_theme_name(theme_name)
+            if theme_json is None and canonical_theme != theme_name:
+                print(f"[INFO] Legacy theme alias '{theme_name}' resolved to '{canonical_theme}'")
+            theme_path = theme_json if theme_json is not None else resolve_theme_path(theme_name)
             if not theme_path.exists():
                 raise FileNotFoundError(f"Unknown theme: {theme_path}")
             theme = json.loads(theme_path.read_text(encoding="utf-8"))
@@ -422,7 +428,7 @@ def build_document(
             eff_polish_mode = "full" if polish_mode == "auto" else polish_mode
             style_remap = None
             nwp_normal_body_sid = None
-            ref_docx = tmp / f"reference-{theme_name}.docx"
+            ref_docx = tmp / f"reference-{canonical_theme}.docx"
 
         typo = theme.setdefault("typography", {})
         if subtitle is not None:
@@ -519,10 +525,10 @@ def build_document(
 
 
 def main(argv: list[str] | None = None) -> None:
-    themes = list_theme_names()
+    themes = list_theme_names(include_aliases=True)
     ap = argparse.ArgumentParser(description="Cross-platform native Word (.docx) publishing pipeline.")
     ap.add_argument("input_md", type=Path, nargs="?", help="Input Markdown (.md) or Quarto (.qmd) document.")
-    ap.add_argument("--theme", choices=themes, default="journal_pro")
+    ap.add_argument("--theme", choices=themes, default=DEFAULT_THEME)
     ap.add_argument("--theme-json", type=Path, default=None, help="Optional full theme JSON path (overrides --theme).")
     ap.add_argument("--style-override", type=Path, default=None, help="Sparse human-friendly style override JSON deep-merged onto base theme.")
     ap.add_argument("--set", dest="set_overrides", action="append", default=[], help="Repeatable key=value style override (e.g. --set body.size=小四 --set body.line_spacing=exact:22pt).")
@@ -531,8 +537,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--keep-frontmatter", action="store_true", help="Preserve cover/front-matter sections from --from-template.")
     ap.add_argument("--frontmatter-map", type=Path, default=None, help="JSON map of text replacements applied inside preserved front-matter.")
     ap.add_argument("--strip-md-heading-nums", action="store_true", help="Strip literal numbers from Markdown headings when template auto-numbers headings.")
-    ap.add_argument("--subtitle", type=str, default=None, help="Document subtitle shown below H1 masthead.")
-    ap.add_argument("--kicker", type=str, default=None, help="Uppercase kicker line above H1 (editorial/oxbridge/modern).")
+    ap.add_argument("--subtitle", type=str, default=None, help="Document subtitle (or official doc issue number when paired with --kicker in gov_official).")
+    ap.add_argument("--kicker", type=str, default=None, help="Top label above H1 (business/briefing/tech_spec) or red agency header in gov_official.")
     ap.add_argument("--header-left", type=str, default=None, help="Running header left text (pages 2+).")
     ap.add_argument("--header-right", type=str, default=None, help="Running header right text (pages 2+).")
     ap.add_argument("--no-indent", action="store_true", help="Disable Chinese 2-char first-line indent.")

@@ -13,7 +13,19 @@ from typing import Any
 import xml.etree.ElementTree as ET
 
 from nwp_paths import render_pdf_previews
-from ooxml_utils import A_NS, CT_NS, NS, R_NS, REL_NS, W_NS, qn
+from ooxml_utils import (
+    A_NS,
+    CONTAINER_SCHEMA_ORDERS,
+    CT_NS,
+    NS,
+    PIC_NS,
+    R_NS,
+    REL_NS,
+    W_NS,
+    WP_NS,
+    infer_xml_part_content_type,
+    qn,
+)
 
 ASVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
 
@@ -154,6 +166,7 @@ def verify_docx(
 
         rels_by_member: dict[str, dict[str, tuple[str, str]]] = {}
         dangling_targets: list[str] = []
+        duplicate_rel_ids: list[str] = []
         total_rels_checked = 0
         rels_members = sorted(m for m in parsed if m.endswith(".rels"))
         for rels_member in rels_members:
@@ -164,6 +177,8 @@ def verify_docx(
                 target = rel.get("Target", "")
                 mode = rel.get("TargetMode", "")
                 total_rels_checked += 1
+                if rid in rmap:
+                    duplicate_rel_ids.append(f"{rels_member}:{rid}")
                 rmap[rid] = (target, mode)
                 if mode.lower() != "external" and target:
                     target_path, _, _ = target.partition("#")
@@ -181,6 +196,13 @@ def verify_docx(
                         dangling_targets.append(f"{src_label}:{rid}->{resolved}")
             rels_by_member[rels_member] = rmap
         if rels_members:
+            record(
+                "rels_ids_unique",
+                not duplicate_rel_ids,
+                f"All relationship IDs across {len(rels_members)} .rels part(s) are unique"
+                if not duplicate_rel_ids
+                else f"Duplicate relationship IDs: {duplicate_rel_ids}",
+            )
             record(
                 "rels_targets_exist",
                 not dangling_targets,
@@ -209,6 +231,125 @@ def verify_docx(
                     ct_overrides[el.get("PartName")] = el.get("ContentType", "").strip().lower()
                 elif el.tag == f"{{{CT_NS}}}Default" and el.get("Extension") and el.get("ContentType"):
                     ct_defaults[el.get("Extension", "").strip().lower()] = el.get("ContentType", "").strip().lower()
+
+            missing_ct: list[str] = []
+            for member in sorted(names):
+                if member == "[Content_Types].xml" or member.endswith("/"):
+                    continue
+                pn = "/" + member.lstrip("/")
+                if pn in ct_overrides:
+                    continue
+                base_name = posixpath.basename(member)
+                ext_low = base_name.rsplit(".", 1)[-1].lower() if "." in base_name else ""
+                if ext_low == "xml" and infer_xml_part_content_type(member) is not None:
+                    missing_ct.append(f"{member} (missing Override)")
+                elif ext_low not in ct_defaults:
+                    missing_ct.append(member)
+            record(
+                "all_parts_have_content_type",
+                not missing_ct,
+                f"All {len([n for n in names if n != '[Content_Types].xml' and not n.endswith('/')])} archive part(s) have valid OPC ContentTypes"
+                if not missing_ct
+                else f"Missing [Content_Types].xml entries (triggers Word recovery popup): {missing_ct[:10]}",
+            )
+
+        schema_order_errors: list[str] = []
+        schema_rank_cache = {
+            ctag: ({qn(t): i for i, t in enumerate(order)}, len(order) + 100)
+            for ctag, order in CONTAINER_SCHEMA_ORDERS.items()
+        }
+        for member in sorted(parsed):
+            if not (member.startswith("word/") and member.endswith(".xml")):
+                continue
+            for el in parsed[member].iter():
+                spec = schema_rank_cache.get(el.tag)
+                if spec is None:
+                    continue
+                rmap_o, def_r = spec
+                keys = [rmap_o.get(c.tag, def_r) for c in list(el)]
+                if keys != sorted(keys):
+                    el_name = el.tag.split("}", 1)[-1]
+                    ch_names = [c.tag.split("}", 1)[-1] for c in list(el)]
+                    schema_order_errors.append(f"{posixpath.basename(member)}:{el_name}{ch_names}")
+        record(
+            "ooxml_schema_order",
+            not schema_order_errors,
+            "All OOXML property/border/style/settings containers follow ECMA-376 child ordering"
+            if not schema_order_errors
+            else f"{len(schema_order_errors)} schema ordering violation(s), sample={schema_order_errors[:5]}",
+        )
+
+        table_errors: list[str] = []
+        field_errors: list[str] = []
+        drawing_id_errors: list[str] = []
+        for story_member in story_members:
+            s_root = parsed[story_member]
+            s_base = posixpath.basename(story_member)
+            for tbl in s_root.findall(f".//{{{W_NS}}}tbl"):
+                tchildren = list(tbl)
+                if not tbl.findall(f"{{{W_NS}}}tr"):
+                    table_errors.append(f"{s_base}:empty_tbl")
+                pr_idx = next((i for i, c in enumerate(tchildren) if c.tag == f"{{{W_NS}}}tblPr"), None)
+                grid_idx = next((i for i, c in enumerate(tchildren) if c.tag == f"{{{W_NS}}}tblGrid"), None)
+                if pr_idx is not None and pr_idx != 0:
+                    table_errors.append(f"{s_base}:tblPr_not_first")
+                if grid_idx is not None and grid_idx != (1 if pr_idx is not None else 0):
+                    table_errors.append(f"{s_base}:tblGrid_misplaced")
+            for tr in s_root.findall(f".//{{{W_NS}}}tr"):
+                if not tr.findall(f"{{{W_NS}}}tc"):
+                    table_errors.append(f"{s_base}:empty_tr")
+            for tc in s_root.findall(f".//{{{W_NS}}}tc"):
+                tc_ch = list(tc)
+                if not tc_ch or tc_ch[-1].tag != f"{{{W_NS}}}p":
+                    table_errors.append(f"{s_base}:tc_missing_trailing_p")
+
+            fld_depth = 0
+            for fld in s_root.findall(f".//{{{W_NS}}}fldChar"):
+                ft = (fld.get(qn("w:fldCharType")) or "").lower()
+                if ft == "begin":
+                    fld_depth += 1
+                elif ft == "end":
+                    fld_depth -= 1
+                    if fld_depth < 0:
+                        field_errors.append(f"{s_base}:unmatched_fldChar_end")
+                        break
+            if fld_depth > 0:
+                field_errors.append(f"{s_base}:unclosed_fldChar_begin({fld_depth})")
+
+            seen_drw_ids: set[int] = set()
+            for el in s_root.iter():
+                if el.tag in (f"{{{WP_NS}}}docPr", f"{{{PIC_NS}}}cNvPr"):
+                    raw_id = el.get("id") or ""
+                    if not raw_id.isdigit() or int(raw_id) <= 0:
+                        drawing_id_errors.append(f"{s_base}:{el.tag.split('}')[-1]}(id={raw_id!r})")
+                    else:
+                        iv = int(raw_id)
+                        if iv in seen_drw_ids:
+                            drawing_id_errors.append(f"{s_base}:dup_id={iv}")
+                        seen_drw_ids.add(iv)
+
+        if story_members:
+            record(
+                "table_structure_valid",
+                not table_errors,
+                "All tables/rows/cells satisfy Word structural invariants"
+                if not table_errors
+                else f"Table structural errors: {table_errors[:8]}",
+            )
+            record(
+                "fields_balanced",
+                not field_errors,
+                "All w:fldChar begin/end pairs are balanced"
+                if not field_errors
+                else f"Unbalanced field markers: {field_errors[:8]}",
+            )
+            record(
+                "drawing_ids_unique",
+                not drawing_id_errors,
+                "All wp:docPr and pic:cNvPr IDs are positive unique integers"
+                if not drawing_id_errors
+                else f"Invalid/duplicate drawing IDs: {drawing_id_errors[:8]}",
+            )
 
         def _eff_svg_ct(part_path: str) -> str:
             ext_low = posixpath.splitext(part_path)[1].lstrip(".").lower()

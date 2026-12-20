@@ -19,6 +19,7 @@ from ooxml_utils import (
     PPR_ORDER,
     TBLPR_ORDER,
     TCPR_ORDER,
+    TRPR_ORDER,
     W_NS,
     WP_NS,
     get_or_create,
@@ -497,6 +498,7 @@ def _op_style_table(body: ET.Element, op: dict[str, Any]) -> str:
         remove_children(trpr, ["w:tblHeader"])
         if parse_bool(op["repeat_header"]):
             trpr.append(make_el("w:tblHeader"))
+        sort_children(trpr, TRPR_ORDER)
 
     sort_children(tblpr, TBLPR_ORDER)
 

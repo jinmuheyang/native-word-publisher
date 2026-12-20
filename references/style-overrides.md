@@ -19,9 +19,9 @@ Use `--style-override <partial.json>` and/or repeatable `--set key=value` flags 
 |---|---|
 | `page` | `size` (`A4`/`Letter`/`B5`/`A3`), `orientation` (`portrait`/`landscape`), `width`, `height`, `margins`, `margin_top`, `margin_bottom`, `margin_left`, `margin_right`, `header`, `footer`, `gutter`, `different_first_page`, `odd_even_headers`, `wide_bleed` |
 | `body` | `font_cjk`, `font_latin`, `size`, `color`, `line_spacing`, `space_before`, `space_after`, `first_line_chars`, `first_line_indent`, `align` (`both`/`left`/`center`/`right`) |
-| `headings` | Shared `font_cjk`, `font_latin`, `color`; per-level `headings.h1`..`headings.h4`: `font_cjk`, `font_latin`, `size`, `color`, `bold`, `italic`, `align`, `space_before`, `space_after`, `line_spacing`, `page_break_before`, `style` (`plain`/`left_bar`/`bottom_rule`) |
-| `table` | `style` (`booktabs`/`grid`/`minimal_rows`/`modern_tinted`), `header_bg`, `header_text`, `header_bold`, `zebra_bg`, `border_color`, `border_strong_color`, `font_size`, `dense_font_size`, `threeparttable`, `wide_bleed` |
-| `header_footer` | `header_left`, `header_center`, `header_right`, `header_even_left`, `header_even_center`, `header_even_right`, `header_rule` (`#HEX` or `none`), `footer_style` (`dash_number`/`page_of_total`/`plain_number`/`none`), `footer_align` (`left`/`center`/`right`), `size` |
+| `headings` | Shared `font_cjk`, `font_latin`, `color`; per-level `headings.h1`..`headings.h4`: `font_cjk`, `font_latin`, `size`, `color`, `bold`, `italic`, `align`, `first_line_chars`, `space_before`, `space_after`, `line_spacing`, `page_break_before`, `style` (`plain`/`left_bar`/`bottom_rule`) |
+| `table` | `style` (`booktabs`/`grid`/`minimal_rows`/`modern_tinted`/`business_clean`), `header_bg`, `header_text`, `header_bold`, `zebra_bg`, `border_color`, `border_strong_color`, `font_size`, `dense_font_size`, `threeparttable`, `wide_bleed` |
+| `header_footer` | `header_left`, `header_center`, `header_right`, `header_even_left`, `header_even_center`, `header_even_right`, `header_rule` (`#HEX` or `none`), `footer_style` (`dash_number`/`page_of_total`/`plain_number`/`gov_dash_page`/`none`), `footer_align` (`left`/`center`/`right`), `size` |
 | `callout` | `font_cjk`, `font_latin`, `size`, `bg`, `border`, `style` |
 | `code` / `math` | `code.font_latin`, `code.font_cjk`, `code.size`, `code.color`, `code.bg`, `code.pill`; `math.font` |
 
