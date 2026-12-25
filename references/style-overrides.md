@@ -27,6 +27,8 @@ Use `--style-override <partial.json>` and/or repeatable `--set key=value` flags 
 
 ## Example Commands
 
+Starter JSON override: [examples/style_override_sample.json](../examples/style_override_sample.json).
+
 ```bash
 # Quick CLI overrides for Chinese government/thesis spec
 <skill_dir>/scripts/nwp build report.md \
@@ -36,7 +38,7 @@ Use `--style-override <partial.json>` and/or repeatable `--set key=value` flags 
   --set table.style=grid --set header_footer.footer_style=plain_number \
   --out report.docx
 
-# Reusable JSON override file (starter in examples/style_override_sample.json)
+# Reusable JSON override file
 <skill_dir>/scripts/nwp build report.md \
   --style-override style_override.json --out report.docx
 ```

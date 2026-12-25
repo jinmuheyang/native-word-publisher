@@ -1,7 +1,5 @@
 # Markdown & Quarto Authoring Conventions & Layout Directives
 
-The pipeline's `semantic_docx.lua` filter and `polish_docx.py` post-processor convert standard Markdown / Quarto constructs and layout directives into native Word structures.
-
 ## Title, Masthead, and Headings
 
 - Start with a single `# Title`; pass `--subtitle`, `--kicker`, `--header-left`, and `--header-right` explicitly via CLI flags (blank by default across themes).
@@ -16,14 +14,14 @@ Use standard Pandoc Fenced Divs and Spans whenever a section, table, paragraph, 
   ::: {.pagebreak}
   :::
   ```
-- **Landscape wide-page section** (automatically switches to landscape A4 and returns to portrait after the closing `:::`; tables inside automatically expand to landscape width):
+- **Landscape wide-page section** (switches to landscape A4 and returns to portrait after `:::`; tables inside expand to landscape width):
   ```markdown
   ::: {.landscape}
   ## Appendix: Wide Benchmark Table
   ...
   :::
   ```
-- **Right/center/left alignment, signature block, & keep-together**:
+- **Alignment, signature block, & keep-together**:
   ```markdown
   ::: {.signature}
   Research Lab Name
@@ -35,7 +33,7 @@ Use standard Pandoc Fenced Divs and Spans whenever a section, table, paragraph, 
   Paragraph 1 and Paragraph 2 stay on the same page.
   :::
   ```
-  Also supports `.align-right`, `.align-center`, `.align-left` (with optional `before="12pt"` / `after="6pt"` attributes).
+  Also supports `.align-right`, `.align-center`, and `.align-left` (with optional `before="12pt"` / `after="6pt"` attributes).
 - **Per-table style & exact column widths**:
   ```markdown
   ::: {.table style="grid" widths="20,50,30" bleed="false" header-bg="#F3F4F6"}
@@ -45,7 +43,17 @@ Use standard Pandoc Fenced Divs and Spans whenever a section, table, paragraph, 
   :::
   ```
   `style` accepts `booktabs`, `grid`, `minimal_rows`, `modern_tinted`, or `business_clean`.
-- **Metadata / document info card** (2-column or 4-column key-value block for proposals, meeting minutes, or PRDs):
+- **Inline styled spans**:
+  ```markdown
+  Keep [critical warning text]{color="#B91C1C" bold="true" size="11pt"} highlighted inline.
+  ```
+  Supports `color`, `bold`, `italic`, `size` (`pt` or Chinese size), `font` / `font-cjk` / `font-latin`, and `bg`.
+
+## Metadata Info Cards & Academic Colophon Blocks
+
+Both document info cards and academic colophons use the same metadata-table mechanism, styled according to the active theme's `meta_style` (tinted info card in `business`/`briefing`/`tech_spec`; borderless colophon in `journal_general`/`thesis`). `<br>` converts to native Word line breaks.
+
+- **Explicit `::: {.meta}` wrapper** (2-column or 4-column; blank header rows are stripped automatically):
   ```markdown
   ::: {.meta}
   | | | | |
@@ -54,16 +62,7 @@ Use standard Pandoc Fenced Divs and Spans whenever a section, table, paragraph, 
   | 主持人 | 张明 | 参会人 | 研发、产品、测试 |
   :::
   ```
-  *(A blank header row is stripped automatically; 2-column tables headed `项目 | 内容`, `基本信息 | 内容`, `文档信息 | 内容`, `会议信息 | 内容`, or `Item | Value` are also detected automatically without wrapping in `::: {.meta}`.)*
-- **Inline styled spans**:
-  ```markdown
-  Keep [critical warning text]{color="#B91C1C" bold="true" size="11pt"} highlighted inline.
-  ```
-  Supports `color`, `bold`, `italic`, `size` (pt or Chinese size), `font` / `font-cjk` / `font-latin`, and `bg`.
-
-## Colophon Metadata Block
-
-Write a 2-column pipe table whose header is `项目 | 内容`, `字段 | 内容`, `项目 | 说明`, or `Item | Value`. The header row is stripped and styled as a borderless academic colophon; `<br>` converts to native Word line breaks.
+- **Auto-detected 2-column tables** (synthetic header row stripped automatically): use any of `项目 | 内容`, `字段 | 内容`, `基本信息 | 内容`, `文档信息 | 内容`, `会议信息 | 内容`, `报告信息 | 内容`, `属性 | 内容`, `项目 | 说明`, `Item | Value`, `Field | Value`, or `Key | Value`.
 
 ## Abstract, Callouts & Fenced Code Blocks
 

@@ -1,6 +1,6 @@
-# User-Uploaded Template Workflows (`.docx` / `.dotx` / `.pdf`)
+# Template & Form Workflows (`.docx` / `.dotx` / `.pdf`)
 
-When a user supplies a template or sample document, run `nwp analyze` first to detect its exact category and style DNA.
+When a user supplies a template or sample document, run `nwp analyze` first to classify it and extract its style profile or form slots.
 
 ## Step 1: Analyze & Classify
 
@@ -8,12 +8,12 @@ When a user supplies a template or sample document, run `nwp analyze` first to d
 <skill_dir>/scripts/nwp analyze <template.docx|dotx|pdf> [--preview-dir /tmp/nwp_tpl_preview] [--json]
 ```
 
-`analyze` automatically classifies the file into one of 4 types and prints the recommended next command:
+Route by the reported `kind`:
 
-1. **`style_and_shell_template`** — Word `.docx`/`.dotx` thesis, report, or journal template with custom styles, margins, headers/footers/logos, auto-numbering, or cover sections.
-2. **`fixed_form`** — Official blank `.docx` table form (approval form, application, checklist) containing **no** Jinja2 placeholders.
-3. **`docxtpl_template`** — Pre-tagged Jinja2 `.docx` template (`{{ var }}` / `{%tr for ... %}`); `analyze` lists every variable and control tag.
-4. **`pdf_reference`** — Sample PDF whose visual layout should be matched.
+1. **`style_and_shell_template`** — Word `.docx`/`.dotx` thesis, report, or journal template → **Workflow A** below.
+2. **`fixed_form`** — Official blank `.docx` table/label form with no Jinja2 placeholders → **Workflow B** below.
+3. **`docxtpl_template`** — Pre-tagged Jinja2 `.docx` template (`{{ var }}` / `{%tr for ... %}`) → read [docxtpl-forms.md](./docxtpl-forms.md).
+4. **`pdf_reference`** — Sample PDF whose visual layout should be matched → **Workflow C** below.
 
 ---
 
@@ -32,17 +32,19 @@ Build directly against the template (`.dotx` ContentTypes are normalized automat
 ```
 
 Key behaviors:
-- **Authentic style mapping**: maps Pandoc output (`BodyText`, `Heading1`..`Heading4`, etc.) directly to the template's real `styleId`s (including localized Chinese styles like `论文正文` / `一级标题`) while keeping the template's `styles.xml`, `numbering.xml`, `theme1.xml`, `header*.xml`, `footer*.xml`, and header logo media intact.
+- **Authentic style mapping**: maps Pandoc output (`BodyText`, `Heading1`..`Heading4`, etc.) directly to the template's real `styleId`s (including localized Chinese styles like `论文正文` / `一级标题`) while preserving `styles.xml`, `numbering.xml`, `theme1.xml`, `header*.xml`, `footer*.xml`, and header logo media.
 - **Polish modes**:
-  - `template-strict` *(default with `--from-template`)*: stays 100% faithful to the template's own aesthetics (only remapping styles, syncing OMML math size, embedding dual-track SVGs, applying explicit Markdown directives or `--set` deltas, and cleaning field prompts).
+  - `template-strict` *(default with `--from-template`)*: stays 100% faithful to the template's aesthetics (remapping styles, syncing OMML math size, embedding dual-track SVGs, applying explicit Markdown directives or `--set` deltas, and cleaning field prompts).
   - `template-enhanced`: inherits template page/fonts/headers/headings while enabling `threeparttable` / callout enhancements.
-- **Duplicate heading number guard**: when `analyze` reports `auto_numbered_headings`, pass `--strip-md-heading-nums` so Markdown headings like `## 1.2 实验设计` or `# 第一章 绪论` do not duplicate Word's automatic numbering.
+- **Duplicate heading number guard**: when `analyze` reports `auto_numbered_headings`, pass `--strip-md-heading-nums` so literal numbers in Markdown headings (e.g. `## 1.2 实验设计`, `# 第一章 绪论`) do not duplicate Word's auto-numbering.
 - **Preserving cover / front-matter shells**: when `analyze` reports `has_frontmatter: true`, pass `--keep-frontmatter` (and optional `--frontmatter-map fm.json` with `{"Placeholder Title": "Actual Title", ...}`) to splice the template's intact cover/declaration sections ahead of the compiled body with original run formatting preserved.
 - **Reusable pack**: run `nwp extract-template <tpl.docx|dotx> --out-dir <pack_dir>` once, inspect `<pack_dir>/template_profile.json`, and pass `--from-template <pack_dir>` on repeated builds.
 
+Finish with the **Export & Completion Gate** in [SKILL.md](../SKILL.md).
+
 ---
 
-## Workflow B: Blank Official Word Forms Without Jinja2 Tags (`nwp fill-form`)
+## Workflow B: Blank Official Word Forms (`nwp fill-form`)
 
 1. Inspect detected slots and checkboxes from `nwp analyze <form.docx>`:
    - Table slots (`T0_R0_C1` with detected label like `"姓名"`, merged-cell aware via `gridSpan`/`vMerge`)
@@ -64,7 +66,7 @@ Key behaviors:
    ```bash
    <skill_dir>/scripts/nwp fill-form <form.docx> --data fill_data.json --out <filled.docx>
    ```
-   Then run `nwp export` and `nwp verify` + visual inspection.
+4. **Completion check**: confirm `nwp fill-form` reports zero `Unmatched keys` (resolve any unmatched key by exact `by_slot` ID) and every requested field and checkbox is filled, then complete the **Export & Completion Gate** in [SKILL.md](../SKILL.md).
 
 ---
 
@@ -76,19 +78,20 @@ Key behaviors:
      --emit-override candidate_override.json \
      --preview-dir /tmp/nwp_pdf_ref
    ```
-2. Inspect the PNGs in `/tmp/nwp_pdf_ref` via `read_file` to check visual details that PDF metadata alone cannot capture (heading colors, rules/underlines, indent, table style, header/footer layout), and refine `candidate_override.json`.
-3. Build with `nwp build <input.md> --style-override candidate_override.json --out <output.docx>`, export, and visually compare against the sample PDF pages.
+2. Inspect every PNG in `/tmp/nwp_pdf_ref` via `read_file` to verify fonts, sizes, margins, heading colors/rules, indents, table style, and header/footer layout; refine `candidate_override.json` to match.
+3. Build via Branch 2 (`nwp build <input.md> --style-override candidate_override.json --out <output.docx>`) and complete the **Export & Completion Gate** in [SKILL.md](../SKILL.md).
+4. **Completion check**: compare rendered output PNGs side-by-side against `/tmp/nwp_pdf_ref` PNGs via `read_file` until layout and visual hierarchy match, then delete `/tmp/nwp_pdf_ref`.
 
 ---
 
 ## Workflow D: Named Journal, Conference, or University Template Lookup
 
-When the user targets a specific journal, conference, or institution (e.g., IEEE Transactions, Elsevier, Nature, Springer, 计算机学报, or a specific university thesis format) without uploading a template file:
+When the user targets a specific journal, conference, or university (e.g. IEEE, Elsevier, Nature, Springer, 计算机学报, XX大学学位论文) without uploading a template file:
 
-1. **Offer both paths clearly**:
-   - **Upload local template**: the user uploads the official `.docx` / `.dotx` template or reference `.pdf` directly.
-   - **Fetch from official website**: with user approval before external downloads, locate the publisher/journal/university's official Author Guidelines page, download its official Word template (`.docx`/`.dotx`) or formatting guide PDF into the project workspace, and inspect it.
+1. **Offer both paths and wait for the user's choice**:
+   - **Upload local template**: the user uploads the official `.docx`/`.dotx` template or reference `.pdf`.
+   - **Fetch from official website**: with explicit user approval before external downloads, locate the publisher/university's official Author Guidelines page and download its official Word template (`.docx`/`.dotx`) or formatting guide PDF into the workspace.
 2. **Route into `nwp analyze`**:
-   - Official `.docx`/`.dotx` obtained → follow **Workflow A** (`--from-template`, `--keep-frontmatter`, `--strip-md-heading-nums`).
-   - Official sample `.pdf` obtained → follow **Workflow C** (`--emit-override` + visual comparison).
-   - No official Word template publicly distributed → start from `--theme journal_general` (or `--theme thesis`) and encode the journal's official author guidelines (margins, fonts, sizes, line spacing, heading hierarchy, reference style) into a reusable `--style-override` JSON.
+   - Official `.docx`/`.dotx` obtained → **Workflow A** (`--from-template`, `--keep-frontmatter`, `--strip-md-heading-nums`).
+   - Official sample `.pdf` obtained → **Workflow C** (`--emit-override` + side-by-side visual comparison).
+   - No official Word template publicly distributed → start from `--theme journal_general` (or `--theme thesis`) and encode the official guidelines (margins, fonts, sizes, line spacing, heading hierarchy, reference style) into a reusable `--style-override` JSON.

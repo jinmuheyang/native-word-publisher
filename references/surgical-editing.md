@@ -1,23 +1,23 @@
 # Surgical Post-Build Editing (`nwp inspect` & `nwp patch`)
 
-Use this loop when refining an existing `.docx` or fixing specific page-level issues spotted during visual preview inspection (orphan heading, oversized chart, cramped table column, misplaced signature, or exact wording edit) without rebuilding from scratch.
+Use this loop when refining an existing `.docx` or fixing page-level defects spotted during visual review (orphan heading, oversized chart, cramped table column, misplaced signature, or exact wording edit) without rebuilding from scratch.
 
 ## 1. Inspect the Document Map
 
 ```bash
-<skill_dir>/scripts/nwp inspect <doc.docx>          # Compact human/agent summary
+<skill_dir>/scripts/nwp inspect <doc.docx>          # Compact structural summary
 <skill_dir>/scripts/nwp inspect <doc.docx> --audit  # Also flag heading indents, mixed indents, broken REF/dirty fields, missing styles
 <skill_dir>/scripts/nwp inspect <doc.docx> --json   # Machine-readable outline
 ```
 
 Outputs section dimensions (`S[i]`), tables (`T[i]` with rows×cols and column width percentages), images (`IMG[i]` with width×height in cm and `svg_blip` status), and indexed paragraphs (`P[i]` with style, alignment, page-break flags, and text preview).
 
-## 2. Apply Surgical Patch Operations
+## 2. Dry-Run, Then Apply Surgical Patch Operations
 
-Pass a JSON list via `--ops ops.json` (starter in [examples/patch_ops_sample.json](../examples/patch_ops_sample.json)) or one-off `--op '<json>'`:
+Pass a JSON list via `--ops ops.json` (starter in [examples/patch_ops_sample.json](../examples/patch_ops_sample.json)) or one-off `--op '<json>'`. Always run `--dry-run` first and confirm every operation matches the expected target(s) (`matched > 0`) before writing `--out`:
 
 ```bash
-<skill_dir>/scripts/nwp patch <doc.docx> --ops ops.json --dry-run       # Preview matched targets without writing
+<skill_dir>/scripts/nwp patch <doc.docx> --ops ops.json --dry-run
 <skill_dir>/scripts/nwp patch <doc.docx> --ops ops.json --out <patched.docx>
 <skill_dir>/scripts/nwp patch <doc.docx> \
   --op '{"op":"resize_image","target":{"image":0},"width":"80%"}' \
@@ -36,4 +36,4 @@ Pass a JSON list via `--ops ops.json` (starter in [examples/patch_ops_sample.jso
 | `set_header_footer` | — | `part`: `"header"` or `"footer"`, optional `member` (e.g. `word/header2.xml`), plus `text` or `find`+`replace` |
 | `delete_paragraph` | `{"para": i}` or `{"match": "regex"}` | Removes stray blank or orphan paragraphs cleanly |
 
-After patching, re-run `nwp export` and `nwp verify --preview-dir ...` and confirm every affected page via `read_file`.
+After writing `--out`, complete the **Export & Completion Gate** in [SKILL.md](../SKILL.md) and confirm every affected page resolves the target defect with no layout regressions.

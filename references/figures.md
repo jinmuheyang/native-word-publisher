@@ -1,10 +1,6 @@
-# Harmonized Vector Figures (Dual-Track `asvg:svgBlip`)
+# Dual-Track SVG Figures (`asvg:svgBlip`)
 
-`nwp build` automatically injects native Office vector `asvg:svgBlip` alongside a 300 DPI PNG fallback whenever paired `<stem>.svg` and `<stem>.png` live in the same directory:
-
-- Reference either `![图 1 架构图](figures/arch.svg)` or `![图 1 架构图](figures/arch.png)` in Markdown.
-- Modern Word (Mac/Windows 2019+/365) renders the infinite-DPI SVG; legacy viewers fall back cleanly to the 300 DPI PNG.
-- Always verify embedded SVG count with `nwp verify <out.docx> --expect-svg N`.
+When paired `<stem>.svg` and 300 DPI `<stem>.png` live in the same directory, referencing either in Markdown causes `nwp build` to embed native Office vector `asvg:svgBlip` with the PNG as fallback.
 
 ## 1. Architecture / Flow / Block Diagrams (Typst)
 
@@ -14,16 +10,21 @@ Compile both `.svg` and 300 DPI `.png` in one command via Quarto's bundled Typst
 <skill_dir>/scripts/nwp fig-typst <fig.typ> <figures/fig>
 ```
 
-Recommended academic Typst preamble (for `journal_general` / `thesis`) so diagram typography harmonizes with body text:
+Match diagram fonts to the active document theme:
+- **Default `journal_general` / `thesis`** (MS Word native fonts): `("Times New Roman", "SimSun", "Songti SC")`, math `"Cambria Math"`, code `("Consolas", "SimSun", "Songti SC")`.
+- **Default `business` / `briefing` / `tech_spec`** (sans-serif): `("Aptos", "Microsoft YaHei", "PingFang SC")`, code `("Consolas", "Microsoft YaHei", "PingFang SC")`.
+- **Optional open-source serif override stack** (when `--embed-fonts` + `STIX Two` / `Noto Serif SC` overrides are enabled): `("STIX Two Text", "Noto Serif SC")`, math `"STIX Two Math"`, code `("IBM Plex Mono", "Noto Serif SC")`.
+
+Starter Typst preamble (default academic themes):
 
 ```typst
 #set page(width: 180mm, height: auto, margin: 2mm, fill: white)
-#set text(font: ("STIX Two Text", "Noto Serif SC"), size: 8pt, fill: rgb("#18181B"), lang: "zh")
-#show math.equation: set text(font: "STIX Two Math", size: 8pt)
-#show raw: set text(font: ("IBM Plex Mono", "Noto Serif SC"), size: 7.2pt, fill: rgb("#273444"))
+#set text(font: ("Times New Roman", "SimSun", "Songti SC"), size: 8pt, fill: rgb("#18181B"), lang: "zh")
+#show math.equation: set text(font: "Cambria Math", size: 8pt)
+#show raw: set text(font: ("Consolas", "SimSun", "Songti SC"), size: 7.2pt, fill: rgb("#273444"))
 ```
 
-- Keep width within ~165–205 mm (`journal_general` wide-bleed figure width is ~166 mm) and inspect the rendered PNG before compiling the document.
+Keep diagram width within ~165–205 mm (`journal_general` wide-bleed width is ~166 mm).
 
 ## 2. Data Charts & Plots (matplotlib + `nwp_plot`)
 
@@ -49,4 +50,8 @@ Run sandboxed:
 <skill_dir>/scripts/nwp python plot_figures.py
 ```
 
-`apply_journal_style()` registers local user/system TTF fonts, sets `mathtext.fontset = "stix"`, and sets `svg.fonttype = "path"` (converts glyphs to vector outlines so SVG text renders identically across OSes).
+`apply_journal_style()` registers local user/system fonts, applies the publication serif fallback chain (`STIX Two Text` → `Noto Serif SC` → `Songti SC` → `DejaVu Sans`), sets `mathtext.fontset = "stix"`, and sets `svg.fonttype = "path"` (converts glyphs to vector outlines so SVG text renders identically across OSes).
+
+## Completion Check
+
+Before running `nwp build`, inspect every generated `<stem>.png` via `read_file` for clipped labels, text overlap, or font fallback. Pass `--expect-svg N` in `nwp verify` to confirm every figure embedded as dual-track SVG.

@@ -10,14 +10,8 @@ Run diagnostics first to inspect Python, packages, Quarto/Pandoc, LibreOffice, P
 
 - **AppleEvents blocked inside sandbox**: keep `build`, `fill`, `verify` sandboxed, and retry only `nwp export` with `BypassSandbox: true`.
 - **Word pops "发现无法读取的内容 / Word found unreadable content"**: caused by OPC/OOXML structural defects (most commonly a media file like `.png` or custom `header_*.xml` injected without a matching `[Content_Types].xml` `<Default>`/`<Override>`, out-of-order OOXML elements such as `<w:rPr>` before `<w:pPr>` in `styles.xml` or misordered `tblBorders`/`tcMar`/`trPr`/`settings`, or duplicate `wp:docPr`/`pic:cNvPr` IDs). Run `<skill_dir>/scripts/nwp verify <doc.docx>` to pinpoint the defect and `<skill_dir>/scripts/nwp sanitize <doc.docx>` to repair it in-place (`nwp export` also auto-heals the staged copy before opening Word).
-- **Word pops a "Grant File Access" dialog**: `word_export.py` resolves staging directories in order:
-  1. `--stage-dir <dir>` or `$NWP_STAGE_DIR`
-  2. `<skill_dir>/_word_stage` (default, gitignored, removed cleanly when uninstalling the skill)
-  3. `~/Library/Group Containers/UBF8T346G9.Office/TemporaryItems/agy_word_stage` (if writable)
-  4. `~/.native-word-publisher/_word_stage` (fallback only when `<skill_dir>` is read-only)
-
-  On a fresh macOS install, Microsoft Word may prompt **once** for `<skill_dir>/_word_stage/` on the first export and **once** for `stage_out.pdf` on the first overwrite. After both are granted, all subsequent exports (PDF + `--embed-fonts`, across any workspace) run silently in ~2 seconds with zero popups. Keep `<skill_dir>/_word_stage/` intact across runs.
-- **No Microsoft Word installed (Linux / Windows / headless macOS)**: pass `--pdf-engine libreoffice` (or rely on `--pdf-engine auto`, which selects LibreOffice automatically) and omit `--embed-fonts`.
+- **Word pops a "Grant File Access" dialog**: run `nwp doctor` to check the active Word staging directory (override via `--stage-dir <dir>` or `$NWP_STAGE_DIR`). On a fresh macOS install, Microsoft Word prompts **once** for `<skill_dir>/_word_stage/` on the first export and **once** for `stage_out.pdf` on the first overwrite. After both are granted, subsequent exports across any workspace run silently with zero popups — keep `<skill_dir>/_word_stage/` intact across runs.
+- **No Microsoft Word installed (Linux / Windows / headless macOS)**: pass `--pdf-engine libreoffice` (or rely on `--pdf-engine auto`) without `--embed-fonts`.
 
 ## Fonts & Embedding
 

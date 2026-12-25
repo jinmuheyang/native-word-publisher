@@ -2,7 +2,7 @@
 
 ## Built-in Practical Themes
 
-Run `<skill_dir>/scripts/nwp themes` to inspect the live catalog from `resources/themes/*.json`. All 6 presets use **cross-platform Microsoft Word native fonts** (bundled in both Windows and macOS Word) so deliverables open identically without layout shift.
+Run `<skill_dir>/scripts/nwp themes` to inspect the live catalog from `resources/themes/*.json`. All 6 presets use cross-platform Microsoft Word native fonts so deliverables open identically on Windows and macOS without layout shift.
 
 | Theme | Best Fit | Key Typography & Structural Details |
 |---|---|---|
@@ -11,11 +11,9 @@ Run `<skill_dir>/scripts/nwp themes` to inspect the live catalog from `resources
 | `gov_official` | Chinese official documents, notices, directives, formal reports (GB/T 9704) | GB/T 9704 margins (3.7/3.5/2.8/2.6cm), `STZhongsong` 二号 centered title, `FangSong` 三号 fixed `exact:28pt` body (2-char indent), `SimHei`/`KaiTi`/`FangSong` 2-char-indented headings, optional red letterhead (`--kicker "发文机关"` + `--subtitle "发文字号"`), grid tables, `— 1 —` footer (`gov_dash_page`). |
 | `thesis` | Chinese university theses, proposals (开题报告), course papers, grant narratives | Standard thesis margins (2.54×3.0cm), `SimSun` 小四 + `Times New Roman` (`exact:22pt`, 2-char indent), `SimHei` 三号/四号/小四 monochrome headings, `Cambria Math`, black three-line `booktabs`/`threeparttable`, plain Arabic page numbers. |
 | `tech_spec` | Architecture RFCs, PRDs, API/parameter specs, technical whitepapers | Wide content margins (2.2cm), `Microsoft YaHei` + `Aptos` + `Consolas` (10.5pt, no indent), shaded `SourceCode` blocks + inline code pills, `.warning` amber callouts, tinted parameter tables. |
-| `journal_general` | General Chinese/English journal manuscripts, preprints, advisor briefings | Monochrome ink, `SimSun` + `Times New Roman` (10.5pt 五号, 2-char indent; pass `--no-indent` for English), `KaiTi` LaTeX double-hairline abstract, `Cambria Math`, `threeparttable` three-line tables, `— X / Y —` footer. *(If targeting a specific journal/conference, upload or fetch its official template via Branch 1 instead.)* |
+| `journal_general` | General Chinese/English journal manuscripts, preprints, advisor briefings | Monochrome ink, `SimSun` + `Times New Roman` (10.5pt 五号, 2-char indent; pass `--no-indent` for English), `KaiTi` LaTeX double-hairline abstract, `Cambria Math`, `threeparttable` three-line tables, `— X / Y —` footer. *(For a named journal/conference, use Branch 1 instead.)* |
 
-- **Legacy CLI aliases** (still accepted by `--theme` for backward compatibility):
-  `journal_pro` / `journal` / `oxbridge` → `journal_general`; `academic` → `thesis`; `editorial` → `business`; `modern` → `tech_spec`.
-- **Optional open-source embeddable fonts (`--embed-fonts`)**: if you want the static open-source serif stack (`Noto Serif SC` + `STIX Two Text/Math` + `LXGW WenKai GB` + `IBM Plex Mono`) on `journal_general`, pass `--set body.font_cjk="Noto Serif SC" --set body.font_latin="STIX Two Text" --set headings.font_cjk="Noto Serif SC" --set headings.font_latin="STIX Two Text" --set math.font="STIX Two Math" --set code.font_latin="IBM Plex Mono"`.
+- **Optional open-source embeddable fonts (`--embed-fonts`)**: for the static open-source serif stack (`Noto Serif SC` + `STIX Two Text/Math` + `LXGW WenKai GB` + `IBM Plex Mono`) on `journal_general`, pass `--set body.font_cjk="Noto Serif SC" --set body.font_latin="STIX Two Text" --set headings.font_cjk="Noto Serif SC" --set headings.font_latin="STIX Two Text" --set math.font="STIX Two Math" --set code.font_latin="IBM Plex Mono"`.
 - Pass `--no-indent` for English papers or technical specifications without Chinese 2-char first-line indent.
 - Pass `--kicker "<LABEL>"` (and optional `--subtitle`) for `business`, `briefing`, `tech_spec` mastheads, or for the red agency letterhead (`--kicker`) + document issue number (`--subtitle`) in `gov_official`.
 
