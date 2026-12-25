@@ -11,10 +11,11 @@ description: >-
 
 ## CLI & Sandbox
 
-Invoke [scripts/nwp](./scripts/nwp) directly using its resolved literal path and subcommand:
+Invoke [scripts/nwp](./scripts/nwp) (or [scripts/nwp.cmd](./scripts/nwp.cmd) on Windows) directly using its resolved literal path and subcommand:
 
-- **First-time setup**: `<skill_dir>/scripts/nwp setup`
+- **First-time setup**: `<skill_dir>/scripts/nwp setup` (Windows: `<skill_dir>\scripts\nwp.cmd setup`)
 - **Discovery**: `<skill_dir>/scripts/nwp <subcommand> --help`, `nwp themes`, `nwp doctor`.
+- **Temp preview dirs**: use `/tmp/<name>` on macOS/Linux or `%TEMP%\<name>` on Windows (shown as `<tmp>/<name>` below).
 - **Sandbox split**: run every `nwp` subcommand sandboxed. On macOS, run `nwp export` sandboxed first; retry only that single `export` command outside the sandbox if Microsoft Word AppleEvents is blocked. (`--pdf-engine libreoffice` runs sandboxed everywhere.)
 - **Word staging folder**: keep `<skill_dir>/_word_stage/` intact across runs so macOS Word's one-time folder grant stays zero-popup.
 
@@ -25,7 +26,7 @@ Invoke [scripts/nwp](./scripts/nwp) directly using its resolved literal path and
 - **Named journal, conference, or university (no file uploaded)**: read [references/template-workflows.md](./references/template-workflows.md) (**Workflow D**) before proceeding.
 - **Template, blank form, or sample PDF uploaded**: classify first:
   ```bash
-  <skill_dir>/scripts/nwp analyze <uploaded_file> [--preview-dir /tmp/nwp_tpl_preview]
+  <skill_dir>/scripts/nwp analyze <uploaded_file> [--preview-dir <tmp>/nwp_tpl_preview]
   ```
   Route by `kind`:
   - `style_and_shell_template` (`.docx`/`.dotx`), `fixed_form` (blank `.docx` form), or `pdf_reference` (sample PDF) → read [references/template-workflows.md](./references/template-workflows.md) (**Workflows A–C**).
@@ -71,7 +72,7 @@ Complete every step across all branches before reporting done:
 2. **Integrity verification (`exit 0`)**:
    ```bash
    <skill_dir>/scripts/nwp verify <output.docx> \
-     --pdf <output.pdf> --preview-dir /tmp/nwp_preview [--expect-svg N] [--expect-fonts]
+     --pdf <output.pdf> --preview-dir <tmp>/nwp_preview [--expect-svg N] [--expect-fonts]
    ```
    If `export`, font embedding, or `verify` fails (or an externally edited `.docx` needs `nwp sanitize`), read [references/troubleshooting.md](./references/troubleshooting.md).
-3. **Every-page visual audit**: inspect every rendered PNG listed by `verify` via `read_file` for orphan headings, clipped or overflowing tables/figures, awkward breaks, or font fallbacks. If any defect appears, fix via `nwp patch` (or source/override edits), re-export, and re-verify until clean, then delete `/tmp/nwp_preview`.
+3. **Every-page visual audit**: inspect every rendered PNG listed by `verify` using your image-viewing tool (e.g. `read_file`, `view_image`, `Read`) for orphan headings, clipped or overflowing tables/figures, awkward breaks, or font fallbacks. If any defect appears, fix via `nwp patch` (or source/override edits), re-export, and re-verify until clean, then delete `<tmp>/nwp_preview`.

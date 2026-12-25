@@ -2,15 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/*"]
   pull_request:
     branches: [main]
 
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -28,18 +29,60 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install pandoc poppler
 
-      - name: Bootstrap Python environment via nwp setup
+      - name: Install toolchain (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install -y pandoc poppler libreoffice-fresh
+          echo "$env:ProgramData\chocolatey\bin" >> $env:GITHUB_PATH
+
+      - name: Bootstrap Python environment via nwp setup (Unix)
+        if: runner.os != 'Windows'
         run: |
           chmod +x scripts/nwp
           ./scripts/nwp setup
 
-      - name: Run nwp doctor and themes
+      - name: Bootstrap Python environment via nwp.cmd setup (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: scripts\nwp.cmd setup
+
+      - name: Run nwp doctor and themes (Unix)
+        if: runner.os != 'Windows'
         run: |
           ./scripts/nwp doctor
           ./scripts/nwp themes
 
-      - name: Run unittest suite
+      - name: Run nwp.cmd doctor and themes (Windows CMD)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          scripts\nwp.cmd doctor
+          scripts\nwp.cmd themes
+
+      - name: Verify PowerShell entrypoint (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          & .\scripts\nwp.cmd doctor
+          & .\scripts\nwp.cmd python -c "import os, nwp_plot; nwp_plot.apply_journal_style(); print('PS_OK', os.environ.get('MPLCONFIGDIR'))"
+
+      - name: Verify Git Bash entrypoint (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          ./scripts/nwp doctor
+          ./scripts/nwp python -c "import os, nwp_plot; print('BASH_OK', os.environ.get('MPLCONFIGDIR'))"
+
+      - name: Run unittest suite (Unix)
+        if: runner.os != 'Windows'
         run: .venv/bin/python -m unittest discover -s tests -v
+
+      - name: Run unittest suite (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: .venv\Scripts\python.exe -m unittest discover -s tests -v
 
       - name: Tier-2 end-to-end LibreOffice PDF & preview smoke test (Ubuntu)
         if: runner.os == 'Linux'
@@ -61,3 +104,37 @@ jobs:
           ./scripts/nwp export /tmp/ci_smoke.docx --pdf /tmp/ci_smoke.pdf --pdf-engine libreoffice
           ./scripts/nwp verify /tmp/ci_smoke.docx --pdf /tmp/ci_smoke.pdf --preview-dir /tmp/ci_preview
           ls -l /tmp/ci_preview/*.png
+
+      - name: Tier-2 end-to-end LibreOffice PDF & preview smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tmpDir = Join-Path $env:TEMP "nwp_ci_smoke"
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          $mdPath = Join-Path $tmpDir "ci_smoke.md"
+          $docxPath = Join-Path $tmpDir "ci_smoke.docx"
+          $pdfPath = Join-Path $tmpDir "ci_smoke.pdf"
+          $previewDir = Join-Path $tmpDir "preview"
+          $opsPath = Join-Path $tmpDir "ops.json"
+
+          @'
+          # CI Windows 端到端冒烟验证
+
+          正文含行内公式 $E = mc^2$ 与 [重点标注]{color="#B91C1C" bold="true"}。
+
+          | 指标 | 基线 | 本方案 |
+          |---|---:|---:|
+          | 延迟 (ms) | 12.4 | 3.1 |
+
+          : 表 1 Windows 冒烟对比表（测试条件：GitHub Actions 无头 Windows 环境验证）
+          '@ | Set-Content -Path $mdPath -Encoding UTF8
+
+          '[{"op":"replace_text","find":"冒烟验证","replace":"发布验证"}]' | Set-Content -Path $opsPath -Encoding UTF8
+
+          & .\scripts\nwp.cmd build $mdPath --compiler pandoc --style-override examples\style_override_sample.json --out $docxPath
+          & .\scripts\nwp.cmd inspect $docxPath --audit
+          & .\scripts\nwp.cmd patch $docxPath --dry-run --ops $opsPath
+          & .\scripts\nwp.cmd export $docxPath --pdf $pdfPath --pdf-engine libreoffice
+          & .\scripts\nwp.cmd verify $docxPath --pdf $pdfPath --preview-dir $previewDir
+          Get-ChildItem -Path $previewDir -Filter "*.png"

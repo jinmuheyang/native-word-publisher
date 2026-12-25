@@ -28,7 +28,7 @@ Keep diagram width within ~165–205 mm (`journal_general` wide-bleed width is ~
 
 ## 2. Data Charts & Plots (matplotlib + `nwp_plot`)
 
-Run plotting scripts through `nwp python` (uses the skill `.venv`, sets `MPLCONFIGDIR=/tmp/mpl_cache`, and puts `nwp_plot` on `PYTHONPATH`):
+Run plotting scripts through `nwp python` (Windows: `nwp.cmd python`; uses the skill `.venv`, sets a writable `MPLCONFIGDIR` — `/tmp/mpl_cache` on macOS/Linux or `%TEMP%\mpl_cache` on Windows — and puts `nwp_plot` on `PYTHONPATH`):
 
 ```python
 import matplotlib.pyplot as plt
@@ -50,8 +50,8 @@ Run sandboxed:
 <skill_dir>/scripts/nwp python plot_figures.py
 ```
 
-`apply_journal_style()` registers local user/system fonts, applies the publication serif fallback chain (`STIX Two Text` → `Noto Serif SC` → `Songti SC` → `DejaVu Sans`), sets `mathtext.fontset = "stix"`, and sets `svg.fonttype = "path"` (converts glyphs to vector outlines so SVG text renders identically across OSes).
+`apply_journal_style()` registers local user/system fonts, applies the publication serif fallback chain (`STIX Two Text` → `Noto Serif SC` → `Songti SC` → `SimSun` → `Microsoft YaHei` → `DejaVu Sans`), sets `mathtext.fontset = "stix"`, and sets `svg.fonttype = "path"` (converts glyphs to vector outlines so SVG text renders identically across OSes).
 
 ## Completion Check
 
-Before running `nwp build`, inspect every generated `<stem>.png` via `read_file` for clipped labels, text overlap, or font fallback. Pass `--expect-svg N` in `nwp verify` to confirm every figure embedded as dual-track SVG.
+Before running `nwp build`, inspect every generated `<stem>.png` using your image-viewing tool (e.g. `read_file`, `view_image`, `Read`) for clipped labels, text overlap, or font fallback. Pass `--expect-svg N` in `nwp verify` to confirm every figure embedded as dual-track SVG.

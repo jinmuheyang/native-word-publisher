@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
-NWP_BIN = SCRIPTS_DIR / "nwp"
+NWP_BIN = SCRIPTS_DIR / ("nwp.cmd" if sys.platform == "win32" else "nwp")
 
 sys.path.insert(0, str(SCRIPTS_DIR))
 from doc_inspect import inspect_docx  # noqa: E402
@@ -150,6 +150,7 @@ class TestDirectivesInspectPatch(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
 
             # 1. Verify clean package (zero @@NWP_ sentinels, 1 SVG blip)
@@ -205,6 +206,7 @@ class TestDirectivesInspectPatch(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
 
             rep2 = verify_docx(patched_docx, expect_svg=1)
@@ -260,6 +262,7 @@ class TestDirectivesInspectPatch(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             self.assertIn("Replaced 1 occurrence(s)", res_dry.stdout)
             self.assertFalse(dry_target.exists())
@@ -465,6 +468,7 @@ class TestDirectivesInspectPatch(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             info = json.loads(res.stdout)
             self.assertIn("audit", info)

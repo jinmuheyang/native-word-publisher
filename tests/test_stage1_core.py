@@ -15,7 +15,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
-NWP_BIN = SCRIPTS_DIR / "nwp"
+NWP_BIN = SCRIPTS_DIR / ("nwp.cmd" if sys.platform == "win32" else "nwp")
 
 sys.path.insert(0, str(SCRIPTS_DIR))
 from ooxml_utils import W_NS, parse_xml, qn, serialize_xml  # noqa: E402
@@ -42,7 +42,7 @@ class TestPortabilityHygiene(unittest.TestCase):
         self.assertEqual(offenders, [], f"Personal/legacy path leakage detected: {offenders}")
 
     def test_nwp_doctor_and_themes(self) -> None:
-        res_doc = subprocess.run([str(NWP_BIN), "doctor", "--json"], capture_output=True, text=True, check=True)
+        res_doc = subprocess.run([str(NWP_BIN), "doctor", "--json"], capture_output=True, text=True, encoding="utf-8", check=True)
         info = json.loads(res_doc.stdout)
         self.assertEqual(info["resources"]["theme_count"], 6)
         self.assertTrue(info["resources"]["semantic_lua"])
@@ -50,7 +50,7 @@ class TestPortabilityHygiene(unittest.TestCase):
         self.assertEqual(info["word_stage"]["mode"], "skill_local_stage")
         self.assertEqual(Path(info["word_stage"]["dir"]).resolve(), (REPO_ROOT / "_word_stage").resolve())
 
-        res_th = subprocess.run([str(NWP_BIN), "themes", "--json"], capture_output=True, text=True, check=True)
+        res_th = subprocess.run([str(NWP_BIN), "themes", "--json"], capture_output=True, text=True, encoding="utf-8", check=True)
         themes = json.loads(res_th.stdout)
         names = [t["name"] for t in themes]
         self.assertEqual(
@@ -113,6 +113,7 @@ class TestBuildFillVerify(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
 
             report = verify_docx(out_docx, expect_svg=1)
@@ -157,6 +158,7 @@ class TestBuildFillVerify(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             report = verify_docx(out_docx)
             self.assertTrue(report["ok"], report)
@@ -186,6 +188,7 @@ class TestBuildFillVerify(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             self.assertTrue(verify_docx(out_docx)["ok"])
 
@@ -290,6 +293,7 @@ class TestBuildFillVerify(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             ok_rep = verify_docx(ok_out, expect_svg=1)
             self.assertTrue(ok_rep["ok"], ok_rep)
@@ -330,6 +334,7 @@ class TestBuildFillVerify(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             fn_rep = verify_docx(fn_out, expect_svg=2)
             self.assertTrue(fn_rep["ok"], fn_rep)
@@ -437,6 +442,7 @@ class TestBuildFillVerify(unittest.TestCase):
                 [str(NWP_BIN), "build", str(bad_space_md), "--compiler", "pandoc", "--out", str(tdir / "bs.docx")],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             self.assertNotEqual(res_space.returncode, 0)
             self.assertIn("missing chart.png", res_space.stderr)
@@ -449,6 +455,7 @@ class TestBuildFillVerify(unittest.TestCase):
                 [str(NWP_BIN), "build", str(bad_md), "--compiler", "pandoc", "--out", str(bad_out)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("missing_chart.png", res.stderr)
@@ -476,6 +483,7 @@ class TestBuildFillVerify(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             # Fresh nwp build must pass verify AND require zero sanitizer repairs
             clean_rep = verify_docx(clean_docx)
@@ -557,6 +565,7 @@ class TestBuildFillVerify(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             san_info = json.loads(res_san.stdout)
             self.assertGreaterEqual(san_info["healed_total"], 5, san_info)

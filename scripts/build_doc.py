@@ -285,7 +285,10 @@ def _compile_with_pandoc(
 def _export_pdf_libreoffice(in_docx: Path, out_pdf: Path) -> None:
     soffice = find_soffice()
     if not soffice:
-        raise RuntimeError("LibreOffice (soffice) not found on PATH.")
+        raise RuntimeError(
+            "LibreOffice (soffice) not found on PATH or standard install locations. "
+            "Install LibreOffice or run `nwp doctor`."
+        )
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as lo_tmp:
         profile_uri = Path(lo_tmp).resolve().as_uri()

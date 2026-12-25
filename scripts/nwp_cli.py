@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +17,7 @@ from doc_patch import main as patch_main
 from form_filler import fill_blank_form
 from nwp_paths import (
     DEFAULT_THEME,
+    SCRIPTS_DIR,
     SEMANTIC_LUA_FILTER,
     SKILL_DIR,
     THEME_ALIASES,
@@ -385,6 +387,15 @@ def _print_help() -> None:
     )
 
 
+def _cmd_python(argv: list[str]) -> int:
+    env = dict(os.environ)
+    scripts_str = str(SCRIPTS_DIR)
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{scripts_str}{os.pathsep}{existing}" if existing else scripts_str
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return subprocess.run([sys.executable, "-B", *argv], env=env).returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help", "help"):
@@ -404,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
         "sanitize": _cmd_sanitize,
         "verify": verify_main,
         "fig-typst": _cmd_fig_typst,
+        "python": _cmd_python,
         "themes": _cmd_themes,
         "doctor": _cmd_doctor,
     }

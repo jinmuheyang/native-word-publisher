@@ -40,12 +40,29 @@ def register_local_publication_fonts() -> int:
     return loaded
 
 
+PREFERRED_FONT_FAMILIES: tuple[str, ...] = (
+    "STIX Two Text",
+    "Noto Serif SC",
+    "Songti SC",
+    "SimSun",
+    "Microsoft YaHei",
+    "DejaVu Sans",
+)
+
+
+def resolve_font_fallback_chain() -> list[str]:
+    """Return preferred publication fonts installed on this machine, avoiding matplotlib findfont spam."""
+    installed = {entry.name for entry in font_manager.fontManager.ttflist}
+    available = [name for name in PREFERRED_FONT_FAMILIES if name in installed]
+    return available if available else list(PREFERRED_FONT_FAMILIES)
+
+
 def apply_journal_style(font_size: float = 9.0) -> None:
     """Apply harmonized publication typography and cross-OS outlined SVG settings."""
     register_local_publication_fonts()
     plt.rcParams.update(
         {
-            "font.family": ["STIX Two Text", "Noto Serif SC", "Songti SC", "DejaVu Sans"],
+            "font.family": resolve_font_fallback_chain(),
             "font.size": font_size,
             "mathtext.fontset": "stix",
             "svg.fonttype": "path",

@@ -511,7 +511,7 @@ def main(argv: list[str] | None = None) -> int:
             tag = "OK" if chk["ok"] else "FAIL"
             print(f"  [{tag}] {chk['name']}: {chk['detail']}")
         if m["preview_pages"]:
-            print("  Preview pages (inspect every page via read_file):")
+            print("  Preview pages (inspect every page using your image-viewing tool):")
             for p in m["preview_pages"]:
                 print(f"    {p}")
 

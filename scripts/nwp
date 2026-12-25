@@ -11,6 +11,21 @@ done
 SCRIPT_DIR="$(cd -P -- "$(dirname -- "$SOURCE")" && pwd)"
 SKILL_DIR="$(cd -P -- "$SCRIPT_DIR/.." && pwd)"
 
+IS_WIN_BASH=0
+case "$(uname -s 2>/dev/null || true)" in
+  MINGW*|MSYS*|CYGWIN*) IS_WIN_BASH=1 ;;
+esac
+
+_resolve_venv_python() {
+  if [[ -x "$SKILL_DIR/.venv/bin/python" ]]; then
+    echo "$SKILL_DIR/.venv/bin/python"
+  elif [[ -x "$SKILL_DIR/.venv/Scripts/python.exe" ]]; then
+    echo "$SKILL_DIR/.venv/Scripts/python.exe"
+  else
+    return 1
+  fi
+}
+
 if [[ "${1:-}" == "setup" ]]; then
   shift
   OFFLINE=0
@@ -31,6 +46,8 @@ if [[ "${1:-}" == "setup" ]]; then
   UV_BIN="${UV_BIN:-$(command -v uv || true)}"
   if [[ -z "$UV_BIN" && -x "$HOME/.local/bin/uv" ]]; then
     UV_BIN="$HOME/.local/bin/uv"
+  elif [[ -z "$UV_BIN" && -x "$HOME/.local/bin/uv.exe" ]]; then
+    UV_BIN="$HOME/.local/bin/uv.exe"
   fi
 
   if [[ -n "$UV_BIN" ]]; then
@@ -44,16 +61,39 @@ if [[ "${1:-}" == "setup" ]]; then
       VENV_ARGS+=(--python "$PYTHON_BIN")
     fi
     "$UV_BIN" venv ${VENV_ARGS[@]+"${VENV_ARGS[@]}"} "$SKILL_DIR/.venv"
-    "$UV_BIN" pip install ${PIP_ARGS[@]+"${PIP_ARGS[@]}"} --python "$SKILL_DIR/.venv/bin/python" -r "$SKILL_DIR/pyproject.toml"
+    VENV_PY="$(_resolve_venv_python)" || {
+      echo "Failed to locate Python executable inside $SKILL_DIR/.venv" >&2
+      exit 1
+    }
+    "$UV_BIN" pip install ${PIP_ARGS[@]+"${PIP_ARGS[@]}"} --python "$VENV_PY" -r "$SKILL_DIR/pyproject.toml"
   else
-    BASE_PY="${PYTHON_BIN:-$(command -v python3)}"
+    if [[ -n "$PYTHON_BIN" ]]; then
+      BASE_PY="$PYTHON_BIN"
+    else
+      BASE_PY=""
+      for _cand in python3 python; do
+        _p="$(command -v "$_cand" || true)"
+        if [[ -n "$_p" ]] && "$_p" -c "import sys; sys.exit(0)" >/dev/null 2>&1; then
+          BASE_PY="$_p"
+          break
+        fi
+      done
+      if [[ -z "$BASE_PY" ]]; then
+        echo "Python 3.12+ not found. Install Python 3.12+ or pass --python <path>." >&2
+        exit 1
+      fi
+    fi
     "$BASE_PY" -c 'import sys; req=(3, 12); cur=sys.version_info[:2]; sys.exit(0 if cur >= req else f"native-word-publisher requires Python >= 3.12, found {cur[0]}.{cur[1]}")'
     "$BASE_PY" -m venv "$SKILL_DIR/.venv"
+    VENV_PY="$(_resolve_venv_python)" || {
+      echo "Failed to locate Python executable inside $SKILL_DIR/.venv" >&2
+      exit 1
+    }
     PIP_EXTRA=()
     if [[ "$OFFLINE" -eq 1 ]]; then
       PIP_EXTRA+=(--no-index)
     fi
-    "$SKILL_DIR/.venv/bin/python" -c '
+    "$VENV_PY" -c '
 import pathlib, subprocess, sys, tomllib
 deps = tomllib.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))["project"]["dependencies"]
 subprocess.run([sys.executable, "-m", "pip", "install", *sys.argv[2:], *deps], check=True)
@@ -74,11 +114,32 @@ else
 fi
 
 export PYTHONDONTWRITEBYTECODE=1
-export MPLCONFIGDIR="${MPLCONFIGDIR:-/tmp/mpl_cache}"
+if [[ -z "${MPLCONFIGDIR:-}" ]]; then
+  if [[ "$IS_WIN_BASH" -eq 1 ]]; then
+    _nwp_tmp="${TEMP:-${TMP:-/tmp}}"
+    if command -v cygpath >/dev/null 2>&1; then
+      _nwp_tmp="$(cygpath -w "$_nwp_tmp")"
+      _nwp_tmp="${_nwp_tmp%[\\/]}"
+      MPLCONFIGDIR="${_nwp_tmp}\\mpl_cache"
+    else
+      _nwp_tmp="${_nwp_tmp%/}"
+      MPLCONFIGDIR="${_nwp_tmp}/mpl_cache"
+    fi
+  else
+    MPLCONFIGDIR="/tmp/mpl_cache"
+  fi
+fi
+export MPLCONFIGDIR
 
 if [[ "${1:-}" == "python" ]]; then
   shift
-  export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+  if [[ "$IS_WIN_BASH" -eq 1 ]]; then
+    _nwp_script_dir="$SCRIPT_DIR"
+    command -v cygpath >/dev/null 2>&1 && _nwp_script_dir="$(cygpath -w "$SCRIPT_DIR")"
+    export PYTHONPATH="${_nwp_script_dir}${PYTHONPATH:+;$PYTHONPATH}"
+  else
+    export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+  fi
   exec "$PY" -B "$@"
 fi
 

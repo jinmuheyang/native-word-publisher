@@ -1,11 +1,11 @@
 # Template & Form Workflows (`.docx` / `.dotx` / `.pdf`)
 
-When a user supplies a template or sample document, run `nwp analyze` first to classify it and extract its style profile or form slots.
+When a user supplies a template or sample document, run `nwp analyze` first to classify it and extract its style profile or form slots. (On Windows, use `<skill_dir>\scripts\nwp.cmd` and `%TEMP%` in place of `<tmp>`; on macOS/Linux, use `/tmp`.)
 
 ## Step 1: Analyze & Classify
 
 ```bash
-<skill_dir>/scripts/nwp analyze <template.docx|dotx|pdf> [--preview-dir /tmp/nwp_tpl_preview] [--json]
+<skill_dir>/scripts/nwp analyze <template.docx|dotx|pdf> [--preview-dir <tmp>/nwp_tpl_preview] [--json]
 ```
 
 Route by the reported `kind`:
@@ -76,11 +76,11 @@ Finish with the **Export & Completion Gate** in [SKILL.md](../SKILL.md).
    ```bash
    <skill_dir>/scripts/nwp analyze <sample.pdf> \
      --emit-override candidate_override.json \
-     --preview-dir /tmp/nwp_pdf_ref
+     --preview-dir <tmp>/nwp_pdf_ref
    ```
-2. Inspect every PNG in `/tmp/nwp_pdf_ref` via `read_file` to verify fonts, sizes, margins, heading colors/rules, indents, table style, and header/footer layout; refine `candidate_override.json` to match.
+2. Inspect every PNG in `<tmp>/nwp_pdf_ref` using your image-viewing tool (e.g. `read_file`, `view_image`, `Read`) to verify fonts, sizes, margins, heading colors/rules, indents, table style, and header/footer layout; refine `candidate_override.json` to match.
 3. Build via Branch 2 (`nwp build <input.md> --style-override candidate_override.json --out <output.docx>`) and complete the **Export & Completion Gate** in [SKILL.md](../SKILL.md).
-4. **Completion check**: compare rendered output PNGs side-by-side against `/tmp/nwp_pdf_ref` PNGs via `read_file` until layout and visual hierarchy match, then delete `/tmp/nwp_pdf_ref`.
+4. **Completion check**: compare rendered output PNGs side-by-side against `<tmp>/nwp_pdf_ref` PNGs using your image-viewing tool until layout and visual hierarchy match, then delete `<tmp>/nwp_pdf_ref`.
 
 ---
 

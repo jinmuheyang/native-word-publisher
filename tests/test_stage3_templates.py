@@ -13,7 +13,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
-NWP_BIN = SCRIPTS_DIR / "nwp"
+NWP_BIN = SCRIPTS_DIR / ("nwp.cmd" if sys.platform == "win32" else "nwp")
 
 sys.path.insert(0, str(SCRIPTS_DIR))
 from nwp_paths import find_poppler_tool, find_soffice  # noqa: E402
@@ -184,6 +184,7 @@ class TestStage3Templates(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             info = json.loads(res_an.stdout)
             self.assertEqual(info["kind"], "style_and_shell_template")
@@ -199,6 +200,7 @@ class TestStage3Templates(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             self.assertTrue((pack_dir / "template_profile.json").exists())
             self.assertTrue((pack_dir / "reference_base.docx").exists())
@@ -239,6 +241,7 @@ class TestStage3Templates(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
 
             rep = verify_docx(out_docx)
@@ -274,6 +277,7 @@ class TestStage3Templates(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             info = json.loads(res_an.stdout)
             self.assertEqual(info["kind"], "fixed_form")
@@ -303,6 +307,7 @@ class TestStage3Templates(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
 
             rep = verify_docx(out_form)
@@ -368,6 +373,7 @@ class TestStage3Templates(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
 
             ov_out = tdir / "suggested_override.json"
@@ -376,6 +382,7 @@ class TestStage3Templates(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             info = json.loads(res.stdout)
             self.assertEqual(info["kind"], "pdf_reference")
@@ -400,6 +407,7 @@ class TestStage3Templates(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             self.assertTrue(verify_docx(rebuilt)["ok"])
 
@@ -499,6 +507,7 @@ class TestStage3Templates(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
 
             rep = verify_docx(out_docx)
@@ -611,6 +620,7 @@ class TestStage3Templates(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             self.assertTrue(verify_docx(normal_out)["ok"])
             with zipfile.ZipFile(normal_out, "r") as zf:

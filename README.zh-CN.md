@@ -77,6 +77,8 @@ git clone https://github.com/jinmuheyang/native-word-publisher.git \
   ~/.codex/skills/native-word-publisher
 ```
 
+Windows 下可分别克隆至 `%USERPROFILE%\.gemini\config\skills\native-word-publisher`、`%USERPROFILE%\.claude\skills\native-word-publisher` 或 `%USERPROFILE%\.codex\skills\native-word-publisher`。
+
 ### 2. 基础依赖与一键初始化
 
 - **推荐安装（完整能力，一步到位）**：安装 **Quarto**（内置 Pandoc + Typst，**无需单独再装 Pandoc**，同时解锁 `.qmd` 与 `nwp fig-typst` 双轨矢量图）+ **Poppler**（用于逐页看图审校与 PDF 样张逆向分析）。
@@ -92,14 +94,26 @@ brew install --cask quarto && brew install poppler
 
 # Ubuntu / Debian（轻量 apt 一键安装；如需 Quarto + Typst，请从 quarto.org 安装 .deb 包）
 sudo apt-get install -y pandoc poppler-utils libreoffice librsvg2-bin
+
+# Windows（WinGet — Quarto 自带 Pandoc + Typst；仅生成 .docx 时 LibreOffice 可选）
+winget install --id Posit.Quarto -e
+winget install --id oschwartz10612.Poppler -e
+winget install --id TheDocumentFoundation.LibreOffice -e
 ```
 
 一键初始化独立虚拟环境并自检：
 
 ```bash
+# macOS / Linux / Windows Git Bash
 ./scripts/nwp setup
 ./scripts/nwp doctor
+
+# Windows CMD（PowerShell 请在前面加 `&`，例如 `& .\scripts\nwp.cmd doctor`）
+scripts\nwp.cmd setup
+scripts\nwp.cmd doctor
 ```
+
+> `nwp_paths.py` 会自动扫描 `PATH` 及常见 Windows 默认安装目录（`Program Files`、`Program Files (x86)`、`LOCALAPPDATA` 及 WinGet/Scoop/Chocolatey shims）来发现 Quarto、Poppler 与 LibreOffice。
 
 ---
 
@@ -122,6 +136,7 @@ sudo apt-get install -y pandoc poppler-utils libreoffice librsvg2-bin
   --out report.docx
 
 ./scripts/nwp export report.docx --pdf report.pdf --embed-fonts
+# Windows 下预览目录请使用 %TEMP%\nwp_preview 替代 /tmp/nwp_preview
 ./scripts/nwp verify report.docx --pdf report.pdf --preview-dir /tmp/nwp_preview --expect-fonts
 ```
 
@@ -143,6 +158,7 @@ sudo apt-get install -y pandoc poppler-utils libreoffice librsvg2-bin
 ```
 
 ### 4. 根据视觉检查结果做外科微调
+*（Windows CMD/PowerShell 下建议使用 `--ops ops.json` 文件方式替代行内 `--op '<json>'`，避免引号转义问题。）*
 ```bash
 ./scripts/nwp inspect thesis_final.docx --audit
 ./scripts/nwp patch thesis_final.docx --dry-run \
@@ -159,7 +175,11 @@ sudo apt-get install -y pandoc poppler-utils libreoffice librsvg2-bin
 ## 运行自动化测试
 
 ```bash
+# macOS / Linux / Windows Git Bash
 .venv/bin/python -m unittest discover -s tests -v
+
+# Windows（CMD / PowerShell）
+.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 ## 开源协议

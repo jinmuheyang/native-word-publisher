@@ -14,7 +14,7 @@ Outputs section dimensions (`S[i]`), tables (`T[i]` with rows×cols and column w
 
 ## 2. Dry-Run, Then Apply Surgical Patch Operations
 
-Pass a JSON list via `--ops ops.json` (starter in [examples/patch_ops_sample.json](../examples/patch_ops_sample.json)) or one-off `--op '<json>'`. Always run `--dry-run` first and confirm every operation matches the expected target(s) (`matched > 0`) before writing `--out`:
+Pass a JSON list via `--ops ops.json` (starter in [examples/patch_ops_sample.json](../examples/patch_ops_sample.json); recommended on Windows CMD/PowerShell to avoid inline JSON quoting issues) or one-off `--op '<json>'`. Always run `--dry-run` first and confirm every operation matches the expected target(s) (`matched > 0`) before writing `--out`:
 
 ```bash
 <skill_dir>/scripts/nwp patch <doc.docx> --ops ops.json --dry-run

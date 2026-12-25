@@ -627,7 +627,7 @@ def _analyze_pdf(file_path: Path, *, preview_dir: Path | None = None) -> dict[st
         "file": str(file_path),
         "format": "pdf",
         "kind": "pdf_reference",
-        "recommended_command": "Inspect preview PNGs via read_file, refine suggested_style_override into style_override.json, then run `nwp build <input.md> --style-override style_override.json --out <out.docx>`",
+        "recommended_command": "Inspect preview PNGs using your image-viewing tool, refine suggested_style_override into style_override.json, then run `nwp build <input.md> --style-override style_override.json --out <out.docx>`",
         "pages": pages,
         "page": {
             "preset": page_preset,

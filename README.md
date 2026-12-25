@@ -70,6 +70,8 @@ git clone https://github.com/jinmuheyang/native-word-publisher.git \
   ~/.codex/skills/native-word-publisher
 ```
 
+On Windows, clone into `%USERPROFILE%\.gemini\config\skills\native-word-publisher`, `%USERPROFILE%\.claude\skills\native-word-publisher`, or `%USERPROFILE%\.codex\skills\native-word-publisher` respectively.
+
 ### 2. Prerequisites & One-Command Bootstrap
 
 - **Recommended (Full Capability)**: install **Quarto** (bundles both Pandoc and Typst — no separate Pandoc install needed, and unlocks `.qmd` + `nwp fig-typst` dual-track vector diagrams) + **Poppler** (`pdftoppm`, `pdfinfo`, `pdffonts`, `pdftotext` for visual page audit and PDF template analysis).
@@ -85,14 +87,26 @@ brew install --cask quarto && brew install poppler
 
 # Ubuntu / Debian (Lightweight apt install; for Quarto + Typst, install the .deb from quarto.org)
 sudo apt-get install -y pandoc poppler-utils libreoffice librsvg2-bin
+
+# Windows (WinGet — Quarto bundles Pandoc + Typst; LibreOffice is optional if only generating .docx)
+winget install --id Posit.Quarto -e
+winget install --id oschwartz10612.Poppler -e
+winget install --id TheDocumentFoundation.LibreOffice -e
 ```
 
 Then bootstrap the skill's isolated Python 3.12+ virtual environment:
 
 ```bash
+# macOS / Linux / Windows Git Bash
 ./scripts/nwp setup
 ./scripts/nwp doctor
+
+# Windows Command Prompt (PowerShell: prefix with `&`, e.g. `& .\scripts\nwp.cmd doctor`)
+scripts\nwp.cmd setup
+scripts\nwp.cmd doctor
 ```
+
+> `nwp_paths.py` checks both `PATH` and standard Windows install locations (`Program Files`, `Program Files (x86)`, `LOCALAPPDATA`, WinGet/Scoop/Chocolatey shims) for Quarto, Poppler, and LibreOffice.
 
 ---
 
@@ -113,6 +127,7 @@ Built-in cross-platform presets: `business` *(default)*, `briefing`, `gov_offici
   --out paper.docx
 
 ./scripts/nwp export paper.docx --pdf paper.pdf --embed-fonts
+# Windows preview dir: use %TEMP%\nwp_preview instead of /tmp/nwp_preview
 ./scripts/nwp verify paper.docx --pdf paper.pdf --preview-dir /tmp/nwp_preview --expect-fonts
 ```
 
@@ -136,6 +151,7 @@ Built-in cross-platform presets: `business` *(default)*, `briefing`, `gov_offici
 ```
 
 ### 4. Eyes-on-Page Surgical Refinement (`inspect` + `patch`)
+*(On Windows CMD/PowerShell, prefer `--ops ops.json` over inline `--op '<json>'` to avoid quoting issues.)*
 ```bash
 ./scripts/nwp inspect thesis_final.docx --audit
 ./scripts/nwp patch thesis_final.docx --dry-run \
@@ -158,7 +174,11 @@ Built-in cross-platform presets: `business` *(default)*, `briefing`, `gov_offici
 ## Testing
 
 ```bash
+# macOS / Linux / Windows Git Bash
 .venv/bin/python -m unittest discover -s tests -v
+
+# Windows (CMD / PowerShell)
+.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 ## License
